@@ -596,6 +596,28 @@ describe('savedPinLocation', () => {
     expect(savedPinLocation({ ...comment, anchor: '### 同じ' }, projection)).toBeNull()
   })
 
+  test('Given a comment on a renamed heading exists only in the saved file, Then its source survives a later draft and reflow', () => {
+    const round = 'before\n# Original\nafter'
+    const disk = round.replace('Original', '改名')
+    const live = disk.replace('before', 'edited introduction').replace('after', 'edited ending')
+    const location = savedPinLocation({ ...comment, lines: { start: 2, end: 2 }, quote: '改名', anchor: '# 改名' }, reviewProjection(round, disk))
+    expect(location).toEqual({ source: disk, lines: { start: 2, end: 2 } })
+    if (!location) throw new Error('missing saved heading')
+    const anchor = { location, quote: '改名', x: 0, y: 0 }
+    const region = { quote: '改名', byteSpan: byteSpanOf(live, '改名') }
+    expect(regionForPin([region], anchor, reviewProjection(disk, live))).toBe(region)
+    expect(regionForPin([region], anchor, reviewProjection(round, live))).toBeUndefined()
+  })
+
+  test('Given another paragraph now includes the quote, Then its count change leaves the unique complete creation line anchored', () => {
+    const disk = inserted + before
+    const target: CommentTarget = { kind: 'heading', text: quote, quote, offsetInSlide: disk.indexOf(quote) }
+    const sent = newReviewComment({ id: 'p', slideKey: 's', target, pin: null, body: 'Review', createdAt: '' }, disk, { start: 0, end: disk.length }, 1)
+    const later = disk.replace('導入', '導入にも同じ')
+    const located = { ...comment, author: sent.author, body: sent.body, anchor: '# 同じ' }
+    expect(savedPinLocation(located, reviewProjection(before, later))).toEqual({ source: later, lines: second })
+  })
+
   test('Given identical complete lines, Then only a validated Studio heading rank distinguishes them', () => {
     const round = before.replace('# 同じ\n', '## 同じ\n')
     const disk = inserted + round
@@ -616,6 +638,26 @@ describe('savedPinLocation', () => {
     const target: CommentTarget = { kind: 'heading', text: quote, quote, offsetInSlide: disk.indexOf(quote) }
     const sent = newReviewComment({ id: 'p', slideKey: 's', target, pin: null, body: 'Review', createdAt: '' }, disk, { start: 0, end: disk.length }, 1)
     expect(savedPinLocation({ ...comment, author: sent.author, body: sent.body, anchor: '## 同じ' }, reviewProjection(before, disk))).toBeNull()
+  })
+
+  test('Given crit captured the original heading when a new duplicate was inserted at its old line, Then the new first-of-two rank conflicts with the anchor', () => {
+    const round = 'Intro\n## 同じ\n'
+    const disk = 'Intro\n# 同じ\n## 同じ\n'
+    const target: CommentTarget = { kind: 'heading', text: quote, quote, offsetInSlide: disk.indexOf(quote) }
+    const sent = newReviewComment({ id: 'p', slideKey: 's', target, pin: null, body: 'Review', createdAt: '' }, disk, { start: 0, end: disk.length }, 1)
+    const located = { ...sent, anchor: '## 同じ', lines: { start: 2, end: 2 } }
+    expect(savedPinLocation(located, reviewProjection(round, disk))).toBeNull()
+  })
+
+  test('Given crit captured stale lines and later edits erase the other rank, Then the pin never snaps to the contradicted heading', () => {
+    const round = before.replace('# 同じ\n', '## 同じ\n')
+    const disk = inserted + round
+    const target: CommentTarget = { kind: 'heading', text: quote, quote, offsetInSlide: disk.indexOf(quote) }
+    const sent = newReviewComment({ id: 'p', slideKey: 's', target, pin: null, body: 'Review', createdAt: '' }, disk, { start: 0, end: disk.length }, 1)
+    const saved = { ...comment, ...sent, lines: second, anchor: '## 同じ' }
+    const reverted = round + '\nChanged ending'
+    expect(savedPinLocation(saved, reviewProjection(round, reverted))).toBeNull()
+    expect(savedPinLocation(saved, reviewProjection(before, (inserted + before).replace('導入', '導入にも同じ')))).toBeNull()
   })
 
   test('Given a saved line repeats the quote in Markdown syntax, Then the actual annotation still hosts the pin', () => {
@@ -693,9 +735,36 @@ describe('regionForPin', () => {
     expect(regionForPin(regions, atLine(original, 2), reviewProjection(original, live))).toBeUndefined()
   })
 
+  test('Given edits surround an unchanged heading, Then its complete line must occur uniquely on both sides', () => {
+    const round = 'before\n# 同じ\nafter'
+    const live = 'new introduction\n\n# 同じ\nnew ending'
+    const region = headingAt('new introduction\n\n# ')
+    expect(regionForPin([region], atLine(round, 2), reviewProjection(round, live))).toBe(region)
+    for (const original of [round + '\n# 同じ', round]) {
+      const duplicate = live + '\n# 同じ'
+      expect(regionForPin([region], atLine(original, 2), reviewProjection(original, duplicate))).toBeUndefined()
+    }
+    const twoBefore = round + '\n# 同じ'
+    expect(regionForPin([region], atLine(twoBefore, 2), reviewProjection(twoBefore, live))).toBeUndefined()
+  })
+
   test('Given old quote-only and window-local occurrence anchors, Then they retain their original region selection', () => {
     expect(regionForPin(regions, anchor, reviewProjection(source, source))).toBe(first)
     expect(regionForPin(regions, { ...anchor, occurrence: 1 }, reviewProjection(source, source))).toBe(second)
+  })
+})
+
+describe('pinProjections', () => {
+  test('Given saved pins from two revisions and a window-local pin, Then only the two distinct sources need a projection', () => {
+    const pin = { id: 'p', number: 1, sent: true, x: 0, y: 0 }
+    const anchor = { quote: 'A', x: 0, y: 0 }
+    const saved = (source: string) => ({ ...pin, anchor: { ...anchor, location: { source, lines: { start: 1, end: 1 } } } })
+    const live = 'live'
+    const pins = [saved('round'), saved('disk'), saved('disk'), { ...pin, anchor }, { ...pin, anchor: null }]
+    expect(pinProjections(pins, live)).toEqual(new Map([
+      ['round', reviewProjection('round', live)], ['disk', reviewProjection('disk', live)],
+    ]))
+    expect(pinProjections([], live).size).toBe(0)
   })
 })
 

@@ -819,11 +819,13 @@ function savedHeadingRank(comment: SavedLocation): HeadingLineRank | null {
   return match && { ordinal: Number(match[1]), total: Number(match[2]) }
 }
 
-// The full creation line selects one candidate. A comparable rank pointing
-// positively at the other source can reveal a stale anchor from crit's watcher.
-function onlyCreationLine(candidate: PinCandidate | null, other: PinCandidate | null, hasAnchor: boolean): SavedPinLocation | null {
-  if (!hasAnchor || !candidate?.anchorMatches) return null
-  return candidate.rankMatches === false && other?.rankMatches === true ? null : candidate.location
+// A changed total supplies no rank evidence. A rank within the same
+// total that explicitly points elsewhere contradicts this candidate.
+function onlyCreationLine(candidate: PinCandidate | null, alternate: PinCandidate | null, hasAnchor: boolean): SavedPinLocation | null {
+  if (!hasAnchor || !candidate?.anchorMatches || candidate.rankMatches === false) return null
+  // A positive rank at a different full line is an independent claim
+  // about the clicked heading, even if crit's watcher captured this line.
+  return alternate?.rankMatches === true ? null : candidate.location
 }
 
 /** A saved line may be numbered in the round snapshot or the file saved
@@ -837,10 +839,10 @@ export function savedPinLocation(comment: SavedLocation, projection: ReviewProje
   const disk = savedCandidate(projection.live, lines, quote, anchor, hint)
   if (!round?.anchorMatches) return onlyCreationLine(disk, round, !!anchor)
   if (!disk?.anchorMatches) return onlyCreationLine(round, disk, !!anchor)
-  if (originalLineStart(disk.span, projection) === round.span.start) return disk.location
   if (disk.rankMatches === true && round.rankMatches === false) return disk.location
   if (round.rankMatches === true && disk.rankMatches === false) return round.location
-  return null
+  if (round.rankMatches === false || disk.rankMatches === false) return null
+  return originalLineStart(disk.span, projection) === round.span.start ? disk.location : null
 }
 
 /** Build one projection per source version for the rendered preview,
