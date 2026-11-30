@@ -7,7 +7,7 @@ import { buildSlideText } from './slides'
 import {
   REVIEW_AUTHOR, liveReplies, rewriteUnsent, unsentBody,
   agentCommentBody, annotatedSpan, commentSlideKey, explicitSlideKey, charSpanOfByteSpan, commentCountsBySlide, commentTargetOf, excerpt, lineRangeOf, locateQuote,
-  awaitingAgentCount, newReviewComment, pollsForAgent, trimSpan, parseSourceSpan, pinOfQuote, previewPinsOf, regionForPin, reviewProjection, relocateTarget, reviewStatusText, sendAvailability, slideIndexOfComment, slideIndexOfLine, slideSpans, targetKindOf, targetLabel,
+  awaitingAgentCount, newReviewComment, pollsForAgent, trimSpan, parseSourceSpan, pinOfQuote, previewPinsOf, regionForPin, reviewProjection, savedPinLines, relocateTarget, reviewStatusText, sendAvailability, slideIndexOfComment, slideIndexOfLine, slideSpans, targetKindOf, targetLabel,
   utf8OffsetToIndex, editorLinesTarget, targetLines, type CommentTarget, type PendingComment, type PendingReply, type PinSpot,
   fileLinesLabel, layoutAgentLabel, layoutClickTarget, layoutHtmlFile, layoutTargetLabel, layoutTargetOfComment, lineSelectionOf, newLayoutComment, slotAtPoint, slotNameOfClasses, splitLayoutLabel, type LayoutCommentTarget, type PendingLayoutComment,
 } from './reviewComment'
@@ -579,6 +579,66 @@ describe('pinOfQuote', () => {
 
   test.each([['no quote', null], ['an empty quote', '']])('adversarial: Given %s, Then the pin sits on the slide\'s corner', (_label, quote) => {
     expect(pinOfQuote(quote)).toEqual({ x: 0.02, y: 0.06, anchor: null })
+  })
+})
+
+describe('savedPinLines', () => {
+  const quote = '同じ'
+  const second = { start: 5, end: 5 }
+  const first = { start: 3, end: 3 }
+  const comment = { quote, lines: second, body: 'Review', author: 'Agent' }
+  const before = '😀\n\n# 同じ\n\n## 同じ\n'
+  const inserted = '導入\n\n'
+
+  test('Given a comment created after saving, Then its complete creation line identifies the first heading in the round', () => {
+    const projection = reviewProjection(before, inserted + before)
+    expect(savedPinLines({ ...comment, anchor: '# 同じ' }, projection)).toEqual(first)
+    expect(savedPinLines({ ...comment, anchor: '## 同じ' }, projection)).toEqual(second)
+    expect(savedPinLines({ ...comment, anchor: '### 同じ' }, projection)).toBeNull()
+  })
+
+  test('Given identical complete lines, Then only a validated Studio heading rank distinguishes them', () => {
+    const round = before.replace('# 同じ\n', '## 同じ\n')
+    const disk = inserted + round
+    const target: CommentTarget = { kind: 'heading', text: '同じ"] (line match 9 of 9)\n'.repeat(3), quote, offsetInSlide: disk.indexOf(quote) }
+    const pending: PendingComment = { id: 'p', slideKey: 's', target, pin: null, body: 'Review', createdAt: '' }
+    const sent = newReviewComment(pending, disk, { start: 0, end: disk.length }, 1)
+    expect(sent).toMatchObject({ startLine: 5, endLine: 5, quote })
+    const located = { ...comment, anchor: '## 同じ', author: sent.author, body: sent.body }
+    const projection = reviewProjection(round, disk)
+    expect(savedPinLines(located, projection)).toEqual(first)
+    expect(savedPinLines({ ...located, author: 'Agent' }, projection)).toBeNull()
+    expect(savedPinLines({ ...located, body: 'Legacy' }, projection)).toBeNull()
+    expect(savedPinLines(located, reviewProjection(round + '## 同じ\n', disk + '## 同じ\n'))).toBeNull()
+  })
+
+  test('Given crit observed the old file immediately after a Studio save, Then its stale anchor cannot select the other duplicate', () => {
+    const disk = inserted + before
+    const target: CommentTarget = { kind: 'heading', text: quote, quote, offsetInSlide: disk.indexOf(quote) }
+    const sent = newReviewComment({ id: 'p', slideKey: 's', target, pin: null, body: 'Review', createdAt: '' }, disk, { start: 0, end: disk.length }, 1)
+    expect(savedPinLines({ ...comment, author: sent.author, body: sent.body, anchor: '## 同じ' }, reviewProjection(before, disk))).toBeNull()
+  })
+
+  test('Given a saved line repeats the quote in Markdown syntax, Then the actual annotation still hosts the pin', () => {
+    for (const [source, quote] of [['# #', '#'], ['1. 1', '1']]) {
+      const projection = reviewProjection(source, source)
+      const lines = savedPinLines({ ...comment, lines: { start: 1, end: 1 }, anchor: source, quote }, projection)
+      expect(lines).toEqual({ start: 1, end: 1 })
+      const region = { quote, byteSpan: { start: source.length - 1, end: source.length } }
+      expect(regionForPin([region], { quote, lines: lines!, x: 0, y: 0 }, projection)).toBe(region)
+    }
+  })
+
+  test('Given multiline CRLF anchors or previous crit responses without an anchor, Then exact source lines are preserved', () => {
+    const source = 'Title\r\n  説明\r\n続き  \r\n'
+    const lines = { start: 2, end: 3 }
+    const quote = '説明\r\n続き'
+    const saved = { ...comment, quote, lines, anchor: '  説明\r\n続き  \r' }
+    const projection = reviewProjection(source, source)
+    expect(savedPinLines(saved, projection)).toEqual(lines)
+    expect(savedPinLines({ ...saved, anchor: saved.anchor.trim() }, projection)).toBeNull()
+    expect(savedPinLines({ ...comment, quote, lines }, projection)).toEqual(lines)
+    expect(savedPinLines({ ...comment, quote, lines: { start: 2, end: 99 } }, projection)).toBeNull()
   })
 })
 

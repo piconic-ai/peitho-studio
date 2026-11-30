@@ -623,8 +623,28 @@ mod tests {
             let original = std::fs::read_to_string(sandbox.deck()).unwrap();
             sandbox.agent(&["--no-open", "deck.md"]);
             let (port, file, _) = sandbox.wait_for_session();
-            std::fs::write(sandbox.deck(), format!("# Inserted\n\n{original}")).unwrap();
+            let saved = format!("# Inserted\n\n{original}");
+            std::fs::write(sandbox.deck(), &saved).unwrap();
 
+            // crit captures anchors from its watched working copy.
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let live: serde_json::Value = serde_json::from_str(&get(port, "/api/file?path=deck.md").unwrap()).unwrap();
+                if live["content"].as_str() == Some(saved.as_str()) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "crit did not observe the saved file");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            add_comment(port, &file, &NewReviewComment {
+                start_line: 7,
+                end_line: 9,
+                body: "Review".into(),
+                quote: "Hello".into(),
+                author: "Agent".into(),
+            }).unwrap();
+            let comments = list_comments(port, &file).unwrap();
+            assert_eq!(comments[0].anchor.as_deref(), Some("# Hello\n\nSome text"));
             assert_eq!(round_source(port, &file, 1).unwrap(), Some(original));
             assert!(round_source(port, &file, 99).is_err());
         }
