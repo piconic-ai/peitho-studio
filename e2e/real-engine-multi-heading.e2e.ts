@@ -206,10 +206,41 @@ duplicateHeadings('inserting a paragraph above a restored duplicate keeps its pi
   await expect.poll(pinnedHeading, { message: 'after autosave' }).toBe('second')
 })
 
-for (const [levels, marker] of [['different heading levels', '#'], ['identical Markdown lines', '##']] as const) {
+// crit records the complete file lines at comment creation, independently of the round snapshot.
+function captureCritAnchor(deck: MockDeck & { crit: FakeCritIpc }): void {
+  const savedLines = deck.source.split('\n')
+  const list = deck.crit.listComments
+  deck.crit.listComments = async () => (await list()).map(comment => comment.lines ? {
+    ...comment, anchor: savedLines.slice(comment.lines.start - 1, comment.lines.end).join('\n'),
+  } : comment)
+}
+
+test('a pin on a heading renamed in the current round returns to the new heading after reopening', async ({ page, deck }) => {
+  await page.locator('[data-slide-row="0"]').click()
+  await expect.poll(() => deck.crit.calls.some(call => call.method === 'sessionStatus')).toBe(true)
+  const heading = page.locator(`${PREVIEW} h1 em`).first()
+  await heading.locator('strong').click()
+  const field = page.locator(`${PREVIEW} [data-studio-edit]`)
+  await field.fill('Renamed heading')
+  await field.press('Enter')
+  const quote = '*Renamed heading*'
+  await expect.poll(() => deck.source.trimEnd()).toBe(SOURCE.replace(`## ${DUPLICATE}`, `## ${quote}`).trimEnd())
+  captureCritAnchor(deck)
+  await addComment(page, heading)
+  await page.locator('[data-review-send]').click()
+  await expect.poll(() => deck.crit.calls.filter(call => call.method === 'addComments').map(call => call.args[0]))
+    .toEqual([[expect.objectContaining({ startLine: 6, endLine: 6, quote })]])
+  await checkRestoredPin(page, heading)
+})
+
+for (const { scenario, marker, editParagraph } of [
+  { scenario: 'different heading levels', marker: '#' },
+  { scenario: 'identical Markdown lines', marker: '##' },
+  { scenario: 'another paragraph later contains the quote', marker: '#', editParagraph: true },
+]) {
   const source = SOURCE.replace('# Plain 東京\n\n', '').replace(`## ${DUPLICATE}`, `${marker} ${DUPLICATE}`)
   const editedRound = test.extend({ source })
-  editedRound(`a new comment on the first duplicate (${levels}) after autosave stays there after reopening`, async ({ page, deck }) => {
+  editedRound(`a new comment on the first duplicate (${scenario}) after autosave stays there after reopening`, async ({ page, deck }) => {
     await page.locator('[data-slide-row="0"]').click()
     await expect.poll(() => deck.crit.calls.some(call => call.method === 'sessionStatus')).toBe(true)
     await editorContent(page).click()
@@ -218,17 +249,20 @@ for (const [levels, marker] of [['different heading levels', '#'], ['identical M
     const saved = source.replace('::: {slot=title}', 'New paragraph\n\n::: {slot=title}')
     await expect.poll(() => deck.source.trimEnd()).toBe(saved.trimEnd())
 
-    // crit records the complete file lines when a comment arrives, separately from its quote.
-    const savedLines = deck.source.split('\n')
-    const list = deck.crit.listComments
-    deck.crit.listComments = async () => (await list()).map(comment => comment.lines ? {
-      ...comment, anchor: savedLines.slice(comment.lines.start - 1, comment.lines.end).join('\n'),
-    } : comment)
+    captureCritAnchor(deck)
     const first = page.locator(`${PREVIEW} h1 em`).first()
     await addComment(page, first.locator('strong'))
     await page.locator('[data-review-send]').click()
     await expect.poll(() => deck.crit.calls.filter(call => call.method === 'addComments').map(call => call.args[0]))
       .toEqual([[expect.objectContaining({ startLine: 6, endLine: 6, quote: DUPLICATE })]])
+    if (editParagraph) {
+      await expect(page.locator('[data-review-row="comment"]')).toHaveCount(1)
+      await editorContent(page).click()
+      await page.keyboard.press('ControlOrMeta+Home')
+      await page.keyboard.insertText(`Mention ${DUPLICATE} here. `)
+      const withMention = saved.replace('New paragraph', `Mention ${DUPLICATE} here. New paragraph`)
+      await expect.poll(() => deck.source.trimEnd()).toBe(withMention.trimEnd())
+    }
     await checkRestoredPin(page, first)
   })
 }
