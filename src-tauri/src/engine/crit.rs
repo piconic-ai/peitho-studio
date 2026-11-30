@@ -317,6 +317,8 @@ pub struct ReviewComment {
     /// `None` for a comment on the whole file (crit's line 0).
     pub lines: Option<LineRange>,
     pub outdated_position: bool,
+    /// The full source lines crit captured when the comment was created.
+    pub anchor: Option<String>,
     pub body: String,
     /// The Markdown the comment was made on, as Studio sent it.
     pub quote: Option<String>,
@@ -351,6 +353,7 @@ struct CommentJson {
     #[serde(default)]
     body: String,
     quote: Option<String>,
+    anchor: Option<String>,
     #[serde(default)]
     author: String,
     #[serde(default)]
@@ -395,6 +398,7 @@ pub fn parse_comments(json: &str, place: &CommentPlace) -> Result<Vec<ReviewComm
             id: comment.id,
             place: place.clone(),
             lines: line_range(comment.start_line, comment.end_line),
+            anchor: comment.anchor,
             outdated_position: comment.drifted || comment.side.as_deref() == Some("old"),
             body: comment.body,
             quote: comment.quote.filter(|quote| !quote.is_empty()),
@@ -908,6 +912,7 @@ mod tests {
                 id: "c_ead7d5".into(),
                 place: CommentPlace::Deck,
                 lines: Some(LineRange { start: 5, end: 5 }),
+                anchor: Some("# Hello".into()),
                 outdated_position: false,
                 body: "Make it bigger".into(),
                 quote: Some("# Hello".into()),
@@ -1148,7 +1153,7 @@ mod tests {
     // --- session_opener_id ---
 
     fn review_comment(id: &str, body: &str, author: &str) -> ReviewComment {
-        ReviewComment { id: id.into(), place: CommentPlace::Deck, lines: None, outdated_position: false, body: body.into(), quote: None, author: author.into(), resolved: false, replies: vec![], created_at: None }
+        ReviewComment { id: id.into(), place: CommentPlace::Deck, lines: None, anchor: None, outdated_position: false, body: body.into(), quote: None, author: author.into(), resolved: false, replies: vec![], created_at: None }
     }
 
     #[test]
@@ -1238,6 +1243,7 @@ mod tests {
             id: "c_1".into(),
             place: CommentPlace::Deck,
             lines: Some(LineRange { start: new.start_line, end: new.end_line }),
+            anchor: None,
             outdated_position: false,
             body: new.body.clone(),
             quote: (!new.quote.is_empty()).then(|| new.quote.clone()),
@@ -1294,6 +1300,7 @@ mod tests {
             id: id.into(),
             place: CommentPlace::Deck,
             lines: Some(LineRange { start: 1, end: 1 }),
+            anchor: None,
             outdated_position: false,
             body: "b".into(),
             quote: None,

@@ -16,10 +16,11 @@ import { elementActionFor } from '../domain/elementAction'
 import { previewElementPlacement } from '../dom/elementPlacement'
 import { editorTextChange } from '../domain/editorText'
 import { clearedSlideText, textEditFor, textEditInsertion, slotTextInsertion, isMissingBodySlot, looseBodyEdit, removeImageSlot, type SlideEditTarget, type SlideEditSession } from '../domain/slideEdit'
+import type { LineRange, ReviewComment } from '../domain/critReview'
 import { createTauriCritIpc, type ReviewSession } from '../ipc/critIpc'
 import {
   REVIEW_AUTHOR, REVIEW_POLL_MS, commentCountsBySlide, commentKeyOf, commentTargetOf, layoutClickTarget, layoutTargetLabel, layoutTargetOfComment, lineSelectionOf, newLayoutComment, newReviewComment, pollsForAgent,
-  previewPinsOf, reviewProjection, reviewStatusText, slideIndexOfComment, slideSpans, targetLabel, editorLinesTarget, targetLines,
+  previewPinsOf, reviewProjection, reviewStatusText, savedPinLines, slideIndexOfComment, slideSpans, targetLabel, editorLinesTarget, targetLines,
   type CommentTarget, type LayoutCommentTarget, type PreviewPin,
 } from '../domain/reviewComment'
 import { agentConnectCommand, agentConnectPrompt, agentGoneQuiet, connectTargetOf, showsConnectGuide } from '../domain/agentConnect'
@@ -183,7 +184,7 @@ export function Studio() {
     // would forget them.
     reviewGeneration++
     roundSnapshot = null
-    setReviewedSource(null)
+    setReviewedRound(null)
     review.reset()
     try {
       const info = await deckIpc.openDeck(path)
@@ -1666,18 +1667,26 @@ export function Studio() {
   }
 
   let reviewGeneration = 0
-  const [reviewedSource, setReviewedSource] = createSignal<string | null>(null)
-  let roundSnapshot: { key: string; source: Promise<string | null> } | null = null
-  function readRoundSnapshot(session: ReviewSession): Promise<string | null> {
+  type ReviewedRound = { source: string; pins: Map<string, LineRange | null> }
+  const [reviewedRound, setReviewedRound] = createSignal<ReviewedRound | null>(null)
+  let roundSnapshot: { key: string; result: Promise<ReviewedRound | null> } | null = null
+  function readRoundSnapshot(session: ReviewSession): Promise<ReviewedRound | null> {
     const key = JSON.stringify([deck.deckPath(), session.id, session.port, session.file, session.reviewRound])
     if (roundSnapshot?.key !== key) {
-      const source = critIpc.roundSource(session).catch(() => {
-        if (roundSnapshot?.source === source) roundSnapshot = null
+      const result = critIpc.roundSource(session).then(source => source == null ? null : { source, pins: new Map<string, LineRange | null>() }).catch(() => {
+        if (roundSnapshot?.result === result) roundSnapshot = null
         return null
       })
-      roundSnapshot = { key, source }
+      roundSnapshot = { key, result }
     }
-    return roundSnapshot.source
+    return roundSnapshot.result
+  }
+
+  function bindNewPins(round: ReviewedRound, comments: ReviewComment[], disk: string): void {
+    const unbound = comments.filter(comment => comment.place.kind === 'deck' && comment.lines && comment.quote && !round.pins.has(comment.id))
+    if (unbound.length === 0) return
+    const projection = reviewProjection(round.source, disk)
+    for (const comment of unbound) round.pins.set(comment.id, savedPinLines(comment, projection))
   }
   // Reads the session and its comments back from crit. Quiet on failure —
   // without crit (a dev build that never ran `crit:fetch`) there is simply
@@ -1690,6 +1699,7 @@ export function Studio() {
       if (next.join('/') !== sessionDirs().join('/')) setSessionDirs(next)
     }, () => {})
     const generation = ++reviewGeneration
+    const disk = editor.fullSource()
     try {
       const session = (await critIpc.sessionStatus()) ?? { kind: 'none' as const }
       const comments = session.kind === 'found' ? (await critIpc.listComments(session)) ?? [] : []
@@ -1697,8 +1707,9 @@ export function Studio() {
       const snapshot = session.kind === 'found' && comments.some(comment => comment.place.kind === 'deck' && comment.lines && comment.quote)
         ? await readRoundSnapshot(session) : null
       if (generation !== reviewGeneration) return
+      if (snapshot) bindNewPins(snapshot, comments, disk)
       batch(() => {
-        setReviewedSource(snapshot)
+        setReviewedRound(snapshot)
         review.setSession(session)
         review.setComments(comments)
       })
@@ -2269,7 +2280,7 @@ export function Studio() {
     return previewPinsOf(selectedSlideKey(), review.comments(), review.sentPins(), review.pending(), review.box(), comment => {
       const index = slideIndexOfComment(source, slides, comment)
       return index === null ? null : slides[index].key
-    })
+    }, reviewedRound()?.pins)
   })
 
   // The pins as drawn: each anchored one moved onto its element wherever
@@ -2280,8 +2291,8 @@ export function Studio() {
   const [placedPins, setPlacedPins] = createSignal<PreviewPin[]>([])
   createEffect(() => {
     const pins = previewPins()
-    const original = reviewedSource()
-    const projection = original === null ? null : reviewProjection(original, render.renderedSource())
+    const round = reviewedRound()
+    const projection = round === null ? null : reviewProjection(round.source, render.renderedSource())
     const key = selectedSlideKey()
     if (key !== null) render.previewFragmentOf(key)
     previewCanvasWidth()

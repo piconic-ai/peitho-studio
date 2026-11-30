@@ -44,6 +44,8 @@ export interface ReviewComment {
   lines: LineRange | null
   /** crit marked the location as drifted or on the old side of a diff. */
   outdatedPosition?: boolean
+  /** The complete source lines crit captured at creation. */
+  anchor?: string | null
   body: string
   quote: string | null
   author: string

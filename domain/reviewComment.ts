@@ -444,8 +444,8 @@ const KIND_WORDS: Record<Exclude<TargetKind, 'slide' | 'lines'>, string> = {
  * numbers when they're known (`lines`; left out otherwise), and their text
  * left out when it's blank. English on purpose: it also heads the comment
  * the agent reads. */
-export function targetLabel(slideNumber: number, target: Pick<CommentTarget, 'kind' | 'text'>, slideKey: string | null = null, lines: LineRange | null = null): string {
-  const slide = `Slide ${String(slideNumber)}${slideKey === null ? '' : ` (key: ${slideKey})`}`
+export function targetLabel(slideNumber: number, target: Pick<CommentTarget, 'kind' | 'text'>, slideKey: string | null = null, lines: LineRange | null = null, match = ''): string {
+  const slide = `Slide ${String(slideNumber)}${slideKey === null ? '' : ` (key: ${slideKey})`}${match}`
   if (target.kind === 'slide') return slide
   if (target.kind === 'lines') {
     const text = excerpt(target.text)
@@ -548,10 +548,12 @@ export function trimSpan(source: string, span: CharSpan): CharSpan {
 export function newReviewComment(pending: PendingComment, source: string, slideSpan: CharSpan | null, slideNumber: number): NewReviewComment {
   const found = pending.target.kind === 'slide' ? null : relocateTarget(source, slideSpan, pending.target)
   const lines = lineRangeOf(source, found ?? (slideSpan && trimSpan(source, slideSpan)) ?? { start: 0, end: 0 })
+  const match = found && pending.target.kind === 'heading' ? headingLineMatch(source, lines, pending.target.quote) : ''
+  const label = targetLabel(slideNumber, pending.target, explicitSlideKey(source, slideSpan, pending.slideKey), found === null ? null : lines, match)
   return {
     startLine: lines.start,
     endLine: lines.end,
-    body: agentCommentBody(targetLabel(slideNumber, pending.target, explicitSlideKey(source, slideSpan, pending.slideKey), found === null ? null : lines), pending.body),
+    body: agentCommentBody(label, pending.body),
     quote: found === null ? '' : pending.target.quote,
     author: REVIEW_AUTHOR,
   }
@@ -748,6 +750,44 @@ function originalSpan(span: CharSpan, projection: ReviewProjection): CharSpan | 
   return shift !== 0 && ((inPrefix && inSuffix) || originalOverlap) ? null : mapped
 }
 
+/** The source-line rank of a heading whose quoted Markdown repeats.
+ * Count unrendered Markdown too, so the rank needs no layout to verify. */
+function headingLineMatch(source: string, range: LineRange, quote: string): string {
+  if (range.start !== range.end || !quote) return ''
+  const copies = source.split('\n').flatMap((line, index) => line.includes(quote) ? [index + 1] : [])
+  return copies.length > 1 ? ` (line match ${copies.indexOf(range.start) + 1} of ${copies.length})` : ''
+}
+
+type SavedLocation = Pick<ReviewComment, 'lines' | 'quote' | 'anchor' | 'body' | 'author'>
+
+function savedLineSpan(source: string, comment: SavedLocation, lines: LineRange, quote: string): CharSpan | null {
+  const all = source.split('\n')
+  if (lines.start < 1 || lines.end > all.length || lines.start > lines.end) return null
+  const text = all.slice(lines.start - 1, lines.end).join('\n')
+  if (comment.anchor != null && text !== comment.anchor) return null
+  const hint = comment.author === REVIEW_AUTHOR && /^\[Slide \d+(?: \(key: [A-Za-z0-9_-]+\))?( \(line match \d+ of \d+\)) › heading "/.exec(comment.body)?.[1]
+  if (hint && headingLineMatch(source, lines, quote) !== hint) return null
+  const contents = lines.end < all.length ? text + '\n' : text
+  if (!contents.includes(quote)) return null
+  const start = all.slice(0, lines.start - 1).reduce((offset, line) => offset + line.length + 1, 0)
+  return { start, end: start + text.length }
+}
+
+/** crit's saved line numbers can refer to the round snapshot or the file
+ * after a save within the round. Bind to one physical span at first read. */
+export function savedPinLines(comment: SavedLocation, projection: ReviewProjection): LineRange | null {
+  const { lines, quote } = comment
+  if (!lines || !quote) return null
+  const round = savedLineSpan(projection.original, comment, lines, quote)
+  if (projection.original === projection.live) return round && lines
+  const disk = savedLineSpan(projection.live, comment, lines, quote)
+  if (!comment.anchor && (!round || !disk)) return null
+  if (!disk) return round && lines
+  const mapped = originalSpan(disk, projection)
+  if (!mapped || (round && round.start !== mapped.start)) return null
+  return lineRangeOf(projection.original, mapped)
+}
+
 /** Match crit's lines in their round snapshot. A live annotation must
  * project to the same quote in that snapshot before it can host the pin. */
 export function regionForPin<T extends { quote?: string; byteSpan: CharSpan | null }>(regions: readonly T[], anchor: PinAnchor, projection: ReviewProjection | null): T | undefined {
@@ -777,6 +817,7 @@ export function previewPinsOf(
   pending: readonly PendingComment[],
   box: CommentBox,
   slideKeyOf: (comment: ReviewComment) => string | null = () => null,
+  savedLines?: ReadonlyMap<string, LineRange | null>,
 ): PreviewPin[] {
   if (slideKey === null) return []
   const pins: Omit<PreviewPin, 'number'>[] = []
@@ -785,7 +826,7 @@ export function previewPinsOf(
     const nth = taken.get(comment.body) ?? 0
     taken.set(comment.body, nth + 1)
     if (comment.resolved) continue
-    const pin = sentCommentPin(slideKey, comment, sentPins, nth, slideKeyOf)
+    const pin = sentCommentPin(slideKey, comment, sentPins, nth, slideKeyOf, savedLines)
     if (pin !== null) pins.push({ id: `sent:${comment.id}`, ...pin, sent: true })
   }
   for (const comment of pending) {
@@ -801,10 +842,14 @@ function sentCommentPin(
   sentPins: SentPins,
   nth: number,
   slideKeyOf: (comment: ReviewComment) => string | null,
+  savedLines?: ReadonlyMap<string, LineRange | null>,
 ): PinSpot | null {
   const sent = Object.hasOwn(sentPins, comment.body) ? sentPins[comment.body][nth] : undefined
   if (sent?.pin != null) return sent.slideKey === slideKey ? sent.pin : null
-  return slideKeyOf(comment) === slideKey ? pinOfQuote(comment.outdatedPosition ? null : comment.quote, comment.lines) : null
+  if (slideKeyOf(comment) !== slideKey) return null
+  const lines = savedLines && comment.lines ? savedLines.get(comment.id) : comment.lines
+  const unknownPosition = comment.outdatedPosition || (comment.lines && !lines)
+  return pinOfQuote(unknownPosition ? null : comment.quote, lines)
 }
 
 /** Which of `slides` (each with its span in `source`) line `line` of
