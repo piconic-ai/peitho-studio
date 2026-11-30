@@ -12,6 +12,8 @@ import { parseCritReviewEvent } from '../domain/critReview'
 import type { CritDeckSession, CritReviewEvent, NewLayoutComment, NewReviewComment, NewReviewReply, ReviewComment } from '../domain/critReview'
 import { subscribeToThisWindowWithPayload, type Unsubscribe } from './deckIpc'
 
+export type ReviewSession = Extract<CritDeckSession, { kind: 'found' }>
+
 export type { CommentPlace, CritDeckSession, CritReviewEvent, NewLayoutComment, NewReviewComment, NewReviewReply, ReviewComment } from '../domain/critReview'
 
 export interface CritIpc {
@@ -45,7 +47,8 @@ export interface CritIpc {
   /** Hands the round to the agent waiting in crit. */
   finish(): Promise<void>
   /** Every comment Studio shows: the deck's, its layouts', the review's. */
-  listComments(): Promise<ReviewComment[]>
+  listComments(expected?: ReviewSession): Promise<ReviewComment[]>
+  roundSource(session: ReviewSession): Promise<string | null>
   /** The layout folders (`layouts`, `css`) the deck has, which its review
    * session covers: the agent's `crit` must name the same ones to join it. */
   sessionDirs(): Promise<string[]>
@@ -63,7 +66,8 @@ export function createTauriCritIpc(): CritIpc {
     addReplies: replies => invoke('crit_add_replies', { replies }),
     resolveComment: id => invoke('crit_resolve_comment', { id }),
     finish: () => invoke('crit_finish'),
-    listComments: () => invoke('crit_list_comments'),
+    listComments: expected => invoke('crit_list_comments', { expected }),
+    roundSource: ({ id, port, file, reviewRound }) => invoke('crit_round_source', { id, port, file, reviewRound }),
     sessionDirs: () => invoke('crit_session_dirs'),
     onReviewEvent: callback => subscribeToThisWindowWithPayload<unknown>('crit-review', payload => {
       const event = parseCritReviewEvent(payload)

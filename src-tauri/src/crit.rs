@@ -127,6 +127,23 @@ pub fn list_comments(port: u16, deck_file: &str) -> Result<Vec<ReviewComment>, S
     shapes::parse_comments(&get(port, &shapes::comments_endpoint(deck_file))?, &CommentPlace::Deck)
 }
 
+pub fn current_round(port: u16) -> Result<u32, String> {
+    Ok(shapes::parse_session_info(&get(port, "/api/session")?)?.review_round)
+}
+
+pub fn round_source(port: u16, file: &str, round: u32) -> Result<Option<String>, String> {
+    #[derive(serde::Deserialize)]
+    struct FileSnapshot {
+        path: String,
+        round: Option<u32>,
+        content: String,
+    }
+    let body = get(port, &shapes::round_source_endpoint(file, round))?;
+    let snapshot: FileSnapshot = serde_json::from_str(&body).map_err(|err| format!("invalid crit file snapshot: {err}"))?;
+    // Outside files mode crit ignores the round parameter and serves the working tree.
+    Ok((snapshot.path == file && snapshot.round == Some(round)).then_some(snapshot.content))
+}
+
 /// Every comment Studio shows for the deck: those on the deck file, on its
 /// layout files (`shapes::layout_files_in_session`) and on the review as a
 /// whole — the deck's first, then each layout file's, then the review's.
@@ -598,6 +615,38 @@ mod tests {
             }
             // Then that session isn't taken for the deck's.
             assert_eq!(find_deck_session(&sandbox.cli, &sandbox.deck()).unwrap(), DeckSession::None);
+        }
+
+        #[test]
+        fn a_round_source_keeps_the_reviewed_text_after_the_deck_is_saved() {
+            let mut sandbox = Sandbox::new();
+            let original = std::fs::read_to_string(sandbox.deck()).unwrap();
+            sandbox.agent(&["--no-open", "deck.md"]);
+            let (port, file, _) = sandbox.wait_for_session();
+            let saved = format!("# Inserted\n\n{original}");
+            std::fs::write(sandbox.deck(), &saved).unwrap();
+
+            // crit captures anchors from its watched working copy.
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let live: serde_json::Value = serde_json::from_str(&get(port, "/api/file?path=deck.md").unwrap()).unwrap();
+                if live["content"].as_str() == Some(saved.as_str()) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "crit did not observe the saved file");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            add_comment(port, &file, &NewReviewComment {
+                start_line: 7,
+                end_line: 9,
+                body: "Review".into(),
+                quote: "Hello".into(),
+                author: "Agent".into(),
+            }).unwrap();
+            let comments = list_comments(port, &file).unwrap();
+            assert_eq!(comments[0].anchor.as_deref(), Some("# Hello\n\nSome text"));
+            assert_eq!(round_source(port, &file, 1).unwrap(), Some(original));
+            assert!(round_source(port, &file, 99).is_err());
         }
 
         #[test]

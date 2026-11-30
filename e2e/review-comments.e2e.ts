@@ -202,7 +202,7 @@ test('Given an agent connects and waits, When the comments are sent, Then crit g
 
   await expect.poll(() => crit.calls.map(call => call.method)).toContain('finish')
   expect(sentComments(crit)).toEqual([
-    { startLine: 5, endLine: 5, body: '[Slide 1 › heading "Hello"] Make it bigger', quote: 'Hello', author: 'Peitho Studio' },
+    { startLine: 5, endLine: 5, body: '[Slide 1 (heading-v1 2320:) › heading "Hello"] Make it bigger', quote: 'Hello', author: 'Peitho Studio' },
     { startLine: 9, endLine: 9, body: '[Slide 1 › list item "item one"] Reword this', quote: 'item one', author: 'Peitho Studio' },
   ])
   // Sent: the rows are crit's threads now, and no agent waits until it
@@ -488,7 +488,7 @@ test('Given a sent comment on a slide that sets its key, When crit moves its lin
   await openDeck(page, crit, source)
   await comment(page, 'h1', 'Make it bigger')
   await page.locator(SEND).click()
-  await expect.poll(() => sentComments(crit).map(sent => sent.body)).toEqual(['[Slide 1 (key: hello) › heading "Hello"] Make it bigger'])
+  await expect.poll(() => sentComments(crit).map(sent => sent.body)).toEqual(['[Slide 1 (key: hello) (heading-v1 2320:) › heading "Hello"] Make it bigger'])
   await expect(page.locator('[data-review-row="comment"] [data-review-target]')).toHaveText('Slide 1 › heading "Hello"')
 
   crit.moveComment('c_1', { start: 9, end: 9 })
@@ -597,7 +597,7 @@ test('Given an unsent comment being edited, When Send is pressed, Then it goes a
   await expect(page.locator('[data-review-edit-box]:visible textarea')).toBeFocused()
   await page.locator('[data-review-edit-box]:visible textarea').fill('Make it red')
   await page.locator(SEND).click()
-  await expect.poll(() => sentComments(crit).map(sent => sent.body)).toEqual(['[Slide 1 › heading "Hello"] Make it red'])
+  await expect.poll(() => sentComments(crit).map(sent => sent.body)).toEqual(['[Slide 1 (heading-v1 2320:) › heading "Hello"] Make it red'])
   await expect(page.locator('[data-review-edit-box]:visible')).toHaveCount(0)
 })
 

@@ -42,6 +42,10 @@ export interface ReviewComment {
   /** `null` for a comment on the whole file (or the whole review). Lines
    * of the file at `place` — of deck.md only for a `deck` comment. */
   lines: LineRange | null
+  /** crit marked the location as drifted or on the old side of a diff. */
+  outdatedPosition?: boolean
+  /** The complete source lines crit captured at creation. */
+  anchor?: string | null
   body: string
   quote: string | null
   author: string

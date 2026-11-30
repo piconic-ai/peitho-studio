@@ -1579,8 +1579,9 @@ fn crit_event_payload(signal: WatchSignal) -> &'static str {
 }
 
 /// The session a crit command talks to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CritTarget {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CritTarget {
     id: String,
     port: u16,
     /// The deck's path as the session knows it.
@@ -1836,9 +1837,26 @@ pub fn crit_finish(window: WebviewWindow, session: State<PeithoSession>) -> Resu
 
 /// The comments in the deck's crit session, with their replies.
 #[tauri::command(async)]
-pub fn crit_list_comments(window: WebviewWindow, session: State<PeithoSession>) -> Result<Vec<ReviewComment>, String> {
+pub(crate) fn crit_list_comments(window: WebviewWindow, session: State<PeithoSession>, expected: Option<CritTarget>) -> Result<Vec<ReviewComment>, String> {
     let target = deck_crit_session(&session, window.label())?;
-    crit::list_all_comments(target.port, &target.file)
+    if expected.as_ref().is_some_and(|expected| expected != &target) {
+        return Err("crit switched review sessions".into());
+    }
+    let comments = crit::list_all_comments(target.port, &target.file)?;
+    if expected.is_some() && crit::current_round(target.port)? != target.review_round {
+        return Err("crit advanced to another review round".into());
+    }
+    Ok(comments)
+}
+
+/// The immutable deck text whose lines crit reports in this round.
+#[tauri::command(async)]
+pub fn crit_round_source(window: WebviewWindow, session: State<PeithoSession>, id: String, port: u16, file: String, review_round: u32) -> Result<Option<String>, String> {
+    let target = deck_crit_session(&session, window.label())?;
+    if target != (CritTarget { id, port, file, review_round }) {
+        return Ok(None);
+    }
+    crit::round_source(target.port, &target.file, target.review_round)
 }
 
 /// Every window's deck settings, and which window the Edit menu's
@@ -2549,7 +2567,7 @@ Start writing your slides here.\n";
         );
 
         let err = pipeline::render_source(&deck_path, &source).err().expect("title-body has no image slot").to_string();
-        assert!(err.contains("no slot accepts image in layout 'title-body'"), "{err}");
+        assert!(err.contains("no slot in layout 'title-body' accepts this image"), "{err}");
         let verdicts = crate::engine::layout_fit::check_slide_layouts(&deck_path, &source, 1).unwrap().unwrap();
         let fitting: Vec<&str> = verdicts
             .iter()
@@ -2688,7 +2706,7 @@ Start writing your slides here.\n";
         let source = format!("{}\n![]({image})\n", std::fs::read_to_string(&deck_path).unwrap());
 
         let err = pipeline::render_source(&deck_path, &source).err().expect("title-slide has no image slot").to_string();
-        assert!(err.contains("no slot accepts image in layout 'title-slide'"), "{err}");
+        assert!(err.contains("no slot in layout 'title-slide' accepts this image"), "{err}");
         let verdicts = crate::engine::layout_fit::check_slide_layouts(&deck_path, &source, 0).unwrap().unwrap();
         let fitting: Vec<&str> = verdicts
             .iter()
@@ -2712,7 +2730,7 @@ Start writing your slides here.\n";
         std::fs::write(&deck_path, &source).unwrap();
 
         let err = pipeline::render_source(&deck_path, &source).err().expect("the built-in layout has no image slot").to_string();
-        assert!(err.contains("no slot accepts image"), "{err}");
+        assert!(err.contains("' accepts this image"), "{err}");
     }
 
     #[test]

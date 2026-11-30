@@ -1,3 +1,4 @@
+import { inlineEditFragments, inlineFragmentAt } from './inlineEditFragment'
 import { canvasImageOrder } from '../domain/imageOrder'
 // Turns a click on the preview canvas into a comment target, with no mode
 // to switch into first (todo/archive/review-comment-ui.md): the slide list already
@@ -16,7 +17,7 @@ import { canvasImageOrder } from '../domain/imageOrder'
 // unit-tested (a real DOM), covered by `e2e/review-comments.e2e.ts`.
 
 import { fractionInRect, pinInSlide, type Point } from '../domain/geometry'
-import { parseSourceSpan, targetKindOf, type PreviewClick, type PreviewHit, type PreviewPin } from '../domain/reviewComment'
+import { parseSourceSpan, regionForPin, type pinProjections, targetKindOf, type PreviewClick, type PreviewHit, type PreviewPin } from '../domain/reviewComment'
 
 export type { PreviewClick }
 
@@ -73,13 +74,28 @@ function clickOf(event: MouseEvent): PreviewClick | null {
   if (target.closest(LAYOUT_CONTROLS)) return null
   const at = { x: event.clientX, y: event.clientY }
   const onSlide = fractionInRect(at, slide.getBoundingClientRect())
-  const annotated = annotatedOf(target)
-  const quote = annotated?.getAttribute('data-peitho-md') ?? ''
-  const inElement = annotated === null || quote === '' ? null : fractionInRect(at, annotated.getBoundingClientRect())
-  const pin = onSlide === null ? null : { ...onSlide, anchor: inElement === null ? null : { quote, ...inElement } }
+  const { hit, anchor } = commentAt(target, slide, event)
+  const pin = onSlide && { ...onSlide, anchor }
   const image = target.closest<HTMLElement>('[data-studio-image]') ?? slide.querySelector<HTMLElement>('[data-studio-image][data-studio-selected]')
   const order = canvasImageOrder(Array.from(slide.querySelectorAll<HTMLElement>('[data-studio-image], [data-studio-text]')).map(element => ({ slot: (element.dataset.studioImage ?? element.dataset.studioText)!, layer: Number(element.style.zIndex) })))
-  return { hit: hitOf(target), pin, at, textSlot: target.closest<HTMLElement>('[data-studio-text]')?.dataset.studioText, ...(image ? { image: { slot: image.dataset.studioImage!, order } } : {}) }
+  return { hit, pin, at, textSlot: target.closest<HTMLElement>('[data-studio-text]')?.dataset.studioText, ...(image ? { image: { slot: image.dataset.studioImage!, order } } : {}) }
+}
+
+function commentAt(target: Element, slide: Element, event: MouseEvent) {
+  const at = { x: event.clientX, y: event.clientY }
+  const fragment = inlineFragmentAt(target, event)
+  const annotated = annotatedOf(target)
+  const hit: PreviewHit | null = fragment ? {
+    kind: 'heading', text: fragment.range.toString(), quote: fragment.md,
+    byteSpan: { start: fragment.start, end: fragment.end },
+  } : hitOf(annotated)
+  const box = fragment?.range ?? annotated
+  const quote = fragment?.md ?? annotated?.getAttribute('data-peitho-md')
+  const point = box && fractionInRect(at, box.getBoundingClientRect())
+  if (!point || !quote) return { hit, anchor: null }
+  const matches = quoteRegions(slide).filter(region => region.quote === quote)
+  const index = matches.findIndex(region => fragment ? region.byteSpan?.start === fragment.start : region.box === annotated)
+  return { hit, anchor: index > 0 ? { quote, ...point, occurrence: index } : { quote, ...point } }
 }
 
 // peitho-core annotates a heading through a `<span>` around its text, so a
@@ -90,8 +106,7 @@ function annotatedOf(target: Element): Element | null {
   return target.closest('[data-peitho-src]') ?? target.closest(HEADINGS)?.querySelector('[data-peitho-src]') ?? null
 }
 
-function hitOf(target: Element): PreviewHit | null {
-  const annotated = annotatedOf(target)
+function hitOf(annotated: Element | null): PreviewHit | null {
   if (annotated === null) return null
   const heading = annotated.closest(HEADINGS)
   const kind = heading ? 'heading' : targetKindOf(annotated.tagName, annotated.parentElement?.tagName ?? null)
@@ -105,6 +120,16 @@ function hitOf(target: Element): PreviewHit | null {
   }
 }
 
+function quoteRegions(slide: Element) {
+  const elements = Array.from(slide.querySelectorAll<HTMLElement>('[data-peitho-md]'), element => ({
+    quote: element.dataset.peithoMd, byteSpan: parseSourceSpan(element.dataset.peithoSrc), box: element,
+  }))
+  const fragments = Array.from(inlineEditFragments(slide), fragment => ({
+    quote: fragment.md, byteSpan: { start: fragment.start, end: fragment.end }, box: fragment.range,
+  }))
+  return [...elements, ...fragments].sort((a, b) => (a.byteSpan?.start ?? Infinity) - (b.byteSpan?.start ?? Infinity))
+}
+
 /** Puts the caret in the comment box (`CommentBox.tsx`) once it shows. */
 export function focusCommentBox(): void {
   requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('[data-comment-box] textarea')?.focus())
@@ -115,16 +140,17 @@ export function focusCommentBox(): void {
  * so the spot a pin was put on as a fraction of the slide no longer holds.
  * A pin whose element isn't there (edited away, or not rendered yet) keeps
  * its own `x`/`y`. */
-export function placePreviewPins(pins: readonly PreviewPin[]): PreviewPin[] {
+export function placePreviewPins(pins: readonly PreviewPin[], projections: ReturnType<typeof pinProjections>): PreviewPin[] {
   const root = document.querySelector('[data-preview-host]')?.shadowRoot ?? null
   const slide = root?.querySelector('.peitho-slide') ?? null
   if (root === null || slide === null || pins.every(pin => pin.anchor === null)) return [...pins]
   const slideRect = slide.getBoundingClientRect()
-  const annotated = Array.from(root.querySelectorAll('[data-peitho-md]'))
+  const regions = quoteRegions(slide)
   return pins.map(pin => {
     const anchor = pin.anchor
     if (anchor === null) return pin
-    const element = annotated.find(candidate => candidate.getAttribute('data-peitho-md') === anchor.quote)
+    const projection = anchor.location && projections.get(anchor.location.source)
+    const element = regionForPin(regions, anchor, projection ?? null)?.box
     const placed = element === undefined ? null : pinInSlide(anchor, element.getBoundingClientRect(), slideRect)
     return placed === null ? pin : { ...pin, ...placed }
   })

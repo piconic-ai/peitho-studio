@@ -419,6 +419,7 @@ pub fn run() {
             peitho::crit_resolve_comment,
             peitho::crit_finish,
             peitho::crit_list_comments,
+            peitho::crit_round_source,
             peitho::crit_add_layout_comments,
             peitho::crit_session_dirs,
             peitho::layout_files_stamp,

@@ -10,15 +10,18 @@
 // asset reference — theme `url()`s, etc. — into that same `assets/` form
 // itself; see `engine::pipeline`.)
 
+import { EDIT_MARKER_PREFIX, formatEditMarker, parseEditMarker } from './editMarker'
+
 // The leading `\s` keeps this to a real `src`/`poster` attribute: a bare
 // `\b` also matches the tail of `data-src="…"`, which is not part of that
 // contract.
 const FRAGMENT_ASSET_SRC_PATTERN = /(\s)(src|poster)="(assets\/[^"]*)"/g
 
-/** A `<script>...</script>` block, captured whole so `split` below hands
- * it back as one piece instead of splitting through it. */
-const SCRIPT_BLOCK_PATTERN = /(<script\b[^>]*>[\s\S]*?<\/script>)/gi
-const SCRIPT_OPEN_TAG_PATTERN = /^<script\b[^>]*>/i
+// Consume each token whole so marker-looking text in a script, comment or
+// quoted attribute stays part of that token. Input is peitho-core's rendered HTML.
+const FRAGMENT_TOKEN = /<!--[\s\S]*?-->|<(script|style|textarea|title)(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'">])*?>[\s\S]*?<\/\1\s*>|<[a-z][\w:-]*(?:"[^"]*"|'[^']*'|[^'">])*>/gi
+const RAW_TEXT_TAG = /^<(?:script|style|textarea|title)(?=[\s/>])/i
+const OPEN_TAG = /^<[a-z][\w:-]*(?:"[^"]*"|'[^']*'|[^'">])*>/i
 
 function absolutizeSrcAttributes(text: string, baseUrl: string): string {
   return text.replace(FRAGMENT_ASSET_SRC_PATTERN, (_match, space: string, attr: string, path: string) => `${space}${attr}="${new URL(path, baseUrl).href}"`)
@@ -35,13 +38,12 @@ function absolutizeSrcAttributes(text: string, baseUrl: string): string {
  * reference this function is responsible for; everything between its
  * `<script>` and `</script>` is left byte-for-byte alone. */
 export function absolutizeFragmentUrls(html: string, baseUrl: string): string {
-  if (!baseUrl) return html
-  return html
-    .split(SCRIPT_BLOCK_PATTERN)
-    .map(part => (SCRIPT_OPEN_TAG_PATTERN.test(part)
-      ? part.replace(SCRIPT_OPEN_TAG_PATTERN, openTag => absolutizeSrcAttributes(openTag, baseUrl))
-      : absolutizeSrcAttributes(part, baseUrl)))
-    .join('')
+  if (!baseUrl || !html.includes('assets/')) return html
+  return html.replace(FRAGMENT_TOKEN, token => {
+    if (token.startsWith('<!--')) return token
+    if (RAW_TEXT_TAG.test(token)) return token.replace(OPEN_TAG, tag => absolutizeSrcAttributes(tag, baseUrl))
+    return absolutizeSrcAttributes(token, baseUrl)
+  })
 }
 
 // A slide opts out of the preview's phone-shaped canvas with
@@ -104,33 +106,35 @@ export function hasFixedCanvas(fragmentHtml: string): boolean {
 // peitho-core's edit annotations (`EditAnnotations::On`, see
 // `src-tauri/src/engine/pipeline.rs`), exactly as it writes them: a space,
 // the byte span, a space, the Markdown with every `"` encoded.
-const EDIT_ANNOTATION_PATTERN = / data-peitho-src="\d+-\d+" data-peitho-md="[^"]*"/g
-
-/** `html` without peitho-core's edit annotations — what a thumbnail
- * shows. The byte spans in them shift with every edit above a slide, so
- * leaving them in would hand every later slide a changed fragment (and a
- * re-patch) on each keystroke. `<script>` bodies are left alone, as in
- * `absolutizeFragmentUrls`. */
-export function stripEditAnnotations(html: string): string {
-  return html
-    .split(SCRIPT_BLOCK_PATTERN)
-    .map(part => (SCRIPT_OPEN_TAG_PATTERN.test(part) ? part : part.replace(EDIT_ANNOTATION_PATTERN, '')))
-    .join('')
-}
-
 const EDIT_ANNOTATION_SPAN_PATTERN = / data-peitho-src="(\d+)-(\d+)"( data-peitho-md="[^"]*")/g
 
-/** `html` with every edit annotation's byte span replaced by what `map`
- * makes of it — an annotation `map` answers `null` for is removed, as
- * `stripEditAnnotations` would. For a fragment rendered from a source
- * other than the one its consumers hold (`domain/brokenSlides.ts`'s
- * attempt, with slides marked draft). `<script>` bodies are left alone. */
-export function mapEditAnnotations(html: string, map: (span: { start: number; end: number }) => { start: number; end: number } | null): string {
-  return html
-    .split(SCRIPT_BLOCK_PATTERN)
-    .map(part => (SCRIPT_OPEN_TAG_PATTERN.test(part) ? part : part.replace(EDIT_ANNOTATION_SPAN_PATTERN, (_match, start: string, end: string, markdown: string) => {
-      const mapped = map({ start: Number(start), end: Number(end) })
-      return mapped === null ? '' : ` data-peitho-src="${String(mapped.start)}-${String(mapped.end)}"${markdown}`
-    })))
-    .join('')
+type ByteSpan = { start: number; end: number }
+type MapSpan = (span: ByteSpan) => ByteSpan | null
+
+function rewriteEditAnnotations(html: string, map?: MapSpan): string {
+  if (!html.includes('data-peitho-src') && !html.includes('<!--' + EDIT_MARKER_PREFIX)) return html
+  return html.replace(FRAGMENT_TOKEN, token => {
+    if (token.startsWith('<!--' + EDIT_MARKER_PREFIX)) {
+      if (!map) return ''
+      const marker = parseEditMarker(token.slice(4, -3))
+      const span = marker && map({ start: marker.start, end: marker.end })
+      return '<!--' + formatEditMarker(marker && span ? { ...span, md: marker.md } : null) + '-->'
+    }
+    if (token.startsWith('<!--') || RAW_TEXT_TAG.test(token)) return token
+    return token.replace(EDIT_ANNOTATION_SPAN_PATTERN, (_match, start: string, end: string, markdown: string) => {
+      const span = map?.({ start: Number(start), end: Number(end) })
+      return span ? ` data-peitho-src="${span.start}-${span.end}"${markdown}` : ''
+    })
+  })
+}
+
+/** Strip source-dependent metadata so thumbnails stay stable across preceding edits. */
+export function stripEditAnnotations(html: string): string {
+  return rewriteEditAnnotations(html)
+}
+
+/** Restore original offsets after draft recovery. Keep a null marker where a
+ * range cannot be mapped so its content stays outside the preceding heading. */
+export function mapEditAnnotations(html: string, map: MapSpan): string {
+  return rewriteEditAnnotations(html, map)
 }

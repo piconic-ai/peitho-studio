@@ -171,3 +171,25 @@ test('Given an untrusted deck whose CSS targets ids named like document properti
   expect(rendered).toEqual({ h1: ['title', 'rgb(4, 5, 6)'], p: ['location', 'forms', 'rgb(7, 8, 9)'] })
   await expect(page.locator(BANNER)).toBeHidden()
 })
+
+test('an untrusted preview keeps only canonical Peitho boundaries, including Markdown with literal markup', async ({ page }) => {
+  const md = '猫 <em> & "例"'
+  const payload = { start: 2, end: 2 + new TextEncoder().encode(md).length, md }
+  const html = '<section class="peitho-slide"><h1>'
+    + '<!--layout note--><!--peitho-edit ' + JSON.stringify(payload) + '-->猫'
+    + '<!--another note--><!--peitho-edit null--> <!--peitho-edit malformed--><em>例</em>'
+    + '</h1></section>'
+  await openDeck(page, { source: '# Example\n', fragmentFor: () => html })
+  await page.locator('[data-slide-row="0"]').click()
+  const heading = page.locator('[data-preview-host] h1')
+  await expect(heading).toBeVisible()
+  const comments = await heading.evaluate(el => Array.from(el.childNodes)
+    .filter((node): node is Comment => node instanceof Comment)
+    .map(node => node.data))
+  expect(comments).toHaveLength(3)
+  expect(comments[0]).toMatch(/^peitho-edit /)
+  expect(JSON.parse(comments[0].slice('peitho-edit '.length))).toEqual(payload)
+  expect(comments.slice(1)).toEqual(['peitho-edit null', 'peitho-edit null'])
+  await expect(heading.locator(':scope > em')).toHaveText('例')
+  await expect(page.locator(BANNER)).toBeHidden()
+})

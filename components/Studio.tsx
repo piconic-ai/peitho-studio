@@ -3,7 +3,7 @@
 import { moveImageOrder, type ImageOrderAction } from '../domain/imageOrder'
 
 import { suppressNativeContextMenu } from '../dom/nativeContextMenu'
-import { createSignal, createMemo, createEffect, onMount, onCleanup, untrack } from '@barefootjs/client'
+import { batch, createSignal, createMemo, createEffect, onMount, onCleanup, untrack } from '@barefootjs/client'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { createTauriDeckIpc } from '../ipc/deckIpc'
@@ -15,12 +15,13 @@ import { createTauriImageIpc, type FileDrop } from '../ipc/imageIpc'
 import { elementActionFor } from '../domain/elementAction'
 import { previewElementPlacement } from '../dom/elementPlacement'
 import { editorTextChange } from '../domain/editorText'
-import { clearedSlideText, textEditFor, textEditInsertion, slotTextInsertion, looseBodyEdit, removeImageSlot, type SlideEditTarget, type SlideEditSession } from '../domain/slideEdit'
-import { createTauriCritIpc } from '../ipc/critIpc'
+import { clearedSlideText, textEditFor, textEditInsertion, slotTextInsertion, isMissingBodySlot, looseBodyEdit, removeImageSlot, type SlideEditTarget, type SlideEditSession } from '../domain/slideEdit'
+import type { ReviewComment } from '../domain/critReview'
+import { createTauriCritIpc, type ReviewSession } from '../ipc/critIpc'
 import {
   REVIEW_AUTHOR, REVIEW_POLL_MS, commentCountsBySlide, commentKeyOf, commentTargetOf, layoutClickTarget, layoutTargetLabel, layoutTargetOfComment, lineSelectionOf, newLayoutComment, newReviewComment, pollsForAgent,
-  previewPinsOf, reviewStatusText, slideIndexOfComment, slideSpans, targetLabel, editorLinesTarget, targetLines,
-  type CommentTarget, type LayoutCommentTarget, type PreviewPin,
+  pinProjections, previewPinsOf, reviewProjection, reviewStatusText, savedPinLocation, slideIndexOfComment, slideSpans, targetLabel, editorLinesTarget, targetLines,
+  type CommentTarget, type LayoutCommentTarget, type PreviewPin, type SavedPinLocation,
 } from '../domain/reviewComment'
 import { agentConnectCommand, agentConnectPrompt, agentGoneQuiet, connectTargetOf, showsConnectGuide } from '../domain/agentConnect'
 import { type BuildErrorReportEvent, buildErrorComment, buildErrorIdentity, decideBuildErrorReport, diskBuildOf } from '../domain/buildErrorReport'
@@ -181,6 +182,9 @@ export function Studio() {
     // its build errors to the agent (`dispatchBuildErrorReport`) as soon
     // as `markRenderFailed` below records them, and a reset after that
     // would forget them.
+    reviewGeneration++
+    roundSnapshot = null
+    setReviewedRound(null)
     review.reset()
     try {
       const info = await deckIpc.openDeck(path)
@@ -804,7 +808,7 @@ export function Studio() {
     const before = editor.bodyDraft()
     const range = splitSlides(render.renderedSource())[index]
     const renderedBody = range ? extractPageComment(extractNote(range.text).rest).rest : null
-    const recovery = draftBuildErrors().body?.includes(`slide ${index + 1} `) && draftBuildErrors().body?.includes("missing 'body' slot")
+    const recovery = isMissingBodySlot(draftBuildErrors().body, index, render.slideLayouts()[selectedSlideKey() ?? ''])
     if (renderedBody === null || (renderedBody !== before.replace(/\n{3,}/g, '\n\n').trim() && !recovery)) return null
     const rawBody = range ? extractPageComment(extractNote(range.text, true).rest, true).rest : ''
     const bodyStart = (range?.start ?? 0) + (range?.text.indexOf(rawBody) ?? 0)
@@ -1661,6 +1665,27 @@ export function Studio() {
   }
 
   let reviewGeneration = 0
+  type ReviewedRound = { source: string; pins: Map<string, SavedPinLocation | null> }
+  const [reviewedRound, setReviewedRound] = createSignal<ReviewedRound | null>(null)
+  let roundSnapshot: { key: string; result: Promise<ReviewedRound | null> } | null = null
+  function readRoundSnapshot(session: ReviewSession): Promise<ReviewedRound | null> {
+    const key = JSON.stringify([deck.deckPath(), session.id, session.port, session.file, session.reviewRound])
+    if (roundSnapshot?.key !== key) {
+      const result = critIpc.roundSource(session).then(source => source == null ? null : { source, pins: new Map<string, SavedPinLocation | null>() }).catch(() => {
+        if (roundSnapshot?.result === result) roundSnapshot = null
+        return null
+      })
+      roundSnapshot = { key, result }
+    }
+    return roundSnapshot.result
+  }
+
+  function bindNewPins(round: ReviewedRound, comments: ReviewComment[], disk: string): void {
+    const unbound = comments.filter(comment => comment.place.kind === 'deck' && comment.lines && comment.quote && !round.pins.has(comment.id))
+    if (unbound.length === 0) return
+    const projection = reviewProjection(round.source, disk)
+    for (const comment of unbound) round.pins.set(comment.id, savedPinLocation(comment, projection))
+  }
   // Reads the session and its comments back from crit. Quiet on failure —
   // without crit (a dev build that never ran `crit:fetch`) there is simply
   // no session; acting on one is what reports errors.
@@ -1672,12 +1697,20 @@ export function Studio() {
       if (next.join('/') !== sessionDirs().join('/')) setSessionDirs(next)
     }, () => {})
     const generation = ++reviewGeneration
+    const disk = editor.fullSource()
     try {
       const session = (await critIpc.sessionStatus()) ?? { kind: 'none' as const }
-      const comments = session.kind === 'found' ? (await critIpc.listComments()) ?? [] : []
+      const comments = session.kind === 'found' ? (await critIpc.listComments(session)) ?? [] : []
       if (generation !== reviewGeneration) return
-      review.setSession(session)
-      review.setComments(comments)
+      const snapshot = session.kind === 'found' && comments.some(comment => comment.place.kind === 'deck' && comment.lines && comment.quote)
+        ? await readRoundSnapshot(session) : null
+      if (generation !== reviewGeneration) return
+      if (snapshot) bindNewPins(snapshot, comments, disk)
+      batch(() => {
+        setReviewedRound(snapshot)
+        review.setSession(session)
+        review.setComments(comments)
+      })
     } catch {
       if (generation !== reviewGeneration) return
       review.setSession({ kind: 'none' })
@@ -2228,7 +2261,8 @@ export function Studio() {
 
   async function resolveReviewComment(id: string): Promise<void> {
     try {
-      review.setComments(await critIpc.resolveComment(id))
+      await critIpc.resolveComment(id)
+      await refreshReview()
     } catch (err) {
       review.setError(settings.messages().reviewFailed(String(err)))
     }
@@ -2244,7 +2278,7 @@ export function Studio() {
     return previewPinsOf(selectedSlideKey(), review.comments(), review.sentPins(), review.pending(), review.box(), comment => {
       const index = slideIndexOfComment(source, slides, comment)
       return index === null ? null : slides[index].key
-    })
+    }, reviewedRound()?.pins)
   })
 
   // The pins as drawn: each anchored one moved onto its element wherever
@@ -2255,6 +2289,7 @@ export function Studio() {
   const [placedPins, setPlacedPins] = createSignal<PreviewPin[]>([])
   createEffect(() => {
     const pins = previewPins()
+    const projections = pinProjections(pins, render.renderedSource())
     const key = selectedSlideKey()
     if (key !== null) render.previewFragmentOf(key)
     previewCanvasWidth()
@@ -2263,8 +2298,8 @@ export function Studio() {
     let stopWatching = () => {}
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
-        setPlacedPins(placePreviewPins(pins))
-        if (pins.some(pin => pin.anchor !== null)) stopWatching = watchPreviewLayout(() => setPlacedPins(placePreviewPins(pins)))
+        setPlacedPins(placePreviewPins(pins, projections))
+        if (pins.some(pin => pin.anchor !== null)) stopWatching = watchPreviewLayout(() => setPlacedPins(placePreviewPins(pins, projections)))
       })
     })
     return () => {

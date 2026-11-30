@@ -280,12 +280,12 @@ test('Given crit refused the comment once, when the agent comes to wait again af
   await page.locator('[data-review-send]').click()
   await expect.poll(() => methods(crit)).toContain('finish')
   await expect(page.locator('[data-review-send]')).toHaveAttribute('data-review-send-state', 'thinking')
-  expect(sentComments(crit).map(comment => comment.body)).toEqual(['[Slide 1 › heading "One"] Make it bigger'])
+  expect(sentComments(crit).map(comment => comment.body)).toEqual(['[Slide 1 (heading-v1 2320:) › heading "One"] Make it bigger'])
 
   crit.agentConnects()
 
   await expect.poll(() => methods(crit).filter(method => method === 'finish')).toHaveLength(2)
-  expect(sentComments(crit).map(comment => comment.body)).toEqual(['[Slide 1 › heading "One"] Make it bigger', SLIDE_TWO_COMMENT.body])
+  expect(sentComments(crit).map(comment => comment.body)).toEqual(['[Slide 1 (heading-v1 2320:) › heading "One"] Make it bigger', SLIDE_TWO_COMMENT.body])
   await expect(page.locator(STATUS)).toHaveText('Sent the build error to the AI.')
 })
 
