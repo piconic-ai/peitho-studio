@@ -1,6 +1,7 @@
 import { isZoomShortcut } from '../domain/keyboard'
 import type { Language } from '../domain/language'
 import { parseSourceSpan } from '../domain/reviewComment'
+import { currentInlineFragment, inlineFragmentAt, openFragmentEditor, type InlineEditFragment } from './inlineEditFragment'
 import { flushSlideTextEdit } from './slideCanvas'
 import { literalSlideText, slideInlineCode, slideTextLines, type SlideEditTarget, type SlideEditSession } from '../domain/slideEdit'
 
@@ -24,7 +25,7 @@ const CONTROLS = 'button,input,textarea,select,summary,a,video,audio,[contentedi
 type DOMEditTarget =
   | { kind: 'none' }
   | { kind: 'image'; slot: string | null }
-  | { kind: 'edit'; element: HTMLElement; target: SlideEditTarget }
+  | { kind: 'edit'; element: HTMLElement; target: SlideEditTarget; fragment?: InlineEditFragment }
 
 function sourceDistance(element: HTMLElement, point: Pick<MouseEvent, 'clientX' | 'clientY'>): number {
   const rect = element.getBoundingClientRect()
@@ -71,7 +72,15 @@ function markTextSelection(element: HTMLElement, selected: boolean): void {
   }
 }
 
+function fragmentTextTarget(fragment: InlineEditFragment): Extract<SlideEditTarget, { kind: 'text' }> {
+  const { start, end, md, range } = fragment
+  // Clipboard actions operate on this heading's bytes within the shared slot.
+  return { kind: 'text', byteSpan: { start, end }, quote: md, text: range.toString(), heading: true }
+}
+
 function resolveDOMEditTarget(target: Element, slide: Element, point: Pick<MouseEvent, 'clientX' | 'clientY'>): DOMEditTarget {
+  const fragment = inlineFragmentAt(target, point)
+  if (fragment) return { kind: 'edit', element: fragment.slot, fragment, target: fragmentTextTarget(fragment) }
   const source = sourceElementAtPoint(target, slide, point)
   if (source) {
     const descriptor = textDescriptorForElement(source)
@@ -87,9 +96,10 @@ function resolveDOMEditTarget(target: Element, slide: Element, point: Pick<Mouse
   }
 }
 
-function listEditContext(element: HTMLElement, target: SlideEditTarget): { element: HTMLElement; target: SlideEditTarget; selectedElement: HTMLElement; list: HTMLElement | null } {
+function listEditContext(destination: Extract<DOMEditTarget, { kind: 'edit' }>): { element: HTMLElement; target: SlideEditTarget; selectedElement: HTMLElement; list: HTMLElement | null } {
+  let { element, target } = destination
   const selectedElement = element
-  let list = element.closest<HTMLElement>('ul,ol')
+  let list = destination.fragment ? null : element.closest<HTMLElement>('ul,ol')
   while (list?.parentElement?.closest<HTMLElement>('ul,ol')) list = list.parentElement.closest<HTMLElement>('ul,ol')
   if (list && target.kind === 'text') {
     const listItems = Array.from(list.querySelectorAll<HTMLElement>('[data-peitho-src]')).flatMap(item => {
@@ -145,6 +155,7 @@ export function watchSlideEditing(host: HTMLElement, callbacks: SlideEditingCall
   let composing = false
   let selectedImage: HTMLElement | null = null
   let selectedText: HTMLElement | null = null
+  let selectedFragment: InlineEditFragment | undefined
   let textMouseDown = false
   const close = () => { const cleanup = restore; restore = null; box = null; commit = null; cleanup?.(); host.removeAttribute('data-studio-text-editing'); flushSlideTextEdit(host) }
   // WKWebView may emit only the shortcut; other engines also emit paste.
@@ -212,7 +223,7 @@ export function watchSlideEditing(host: HTMLElement, callbacks: SlideEditingCall
       selectedImage = sameSlide ? Array.from(root.querySelectorAll<HTMLElement>('[data-studio-image]')).find(image => image.dataset.studioImage === selectedImage?.dataset.studioImage) ?? null : null
     }
     if (selectedText && !selectedText.isConnected) selectedText = null
-    for (const element of root.querySelectorAll<HTMLElement>('[data-peitho-src], [data-studio-empty]')) markTextSelection(element, element === selectedText)
+    for (const element of root.querySelectorAll<HTMLElement>('[data-peitho-src], [data-studio-empty], span[data-studio-selected]')) markTextSelection(element, element === selectedText)
     const images = Array.from(root.querySelectorAll<HTMLElement>('[data-studio-image]'))
     for (const image of images) image.toggleAttribute('data-studio-selected', image === selectedImage)
     for (const image of root.querySelectorAll<HTMLElement>('[data-studio-image]')) ensureImageHandles(image)
@@ -282,19 +293,22 @@ export function watchSlideEditing(host: HTMLElement, callbacks: SlideEditingCall
     }
     return false
   }
-  function startTextObjectEditing(element: HTMLElement, event: KeyboardEvent): void {
+  function startTextObjectEditing(element: HTMLElement, event: KeyboardEvent, fragment?: InlineEditFragment): void {
     event.preventDefault(); event.stopPropagation()
-    element.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true, detail: 2 }))
+    const click = new MouseEvent('click', { bubbles: true, composed: true, detail: 2 })
+    if (fragment) editDestination(click, { kind: 'edit', element, fragment, target: fragmentTextTarget(fragment) })
+    else element.dispatchEvent(click)
     if (event.key === 'Enter' || !box) return
     const range = document.createRange(); range.selectNodeContents(box)
     const selection = getSelection(); selection?.removeAllRanges(); selection?.addRange(range)
     document.execCommand('insertText', false, event.key)
   }
   function handleTextObjectKey(element: HTMLElement, event: KeyboardEvent): void {
-    const target = targetForText(element)
+    const fragment = selectedFragment?.slot === element ? currentInlineFragment(selectedFragment) : undefined
+    const target = fragment ? fragmentTextTarget(fragment) : targetForText(element)
     if (handleTextObjectCommand(event, target)) return
     if (event.key === 'Enter' || event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey) {
-      startTextObjectEditing(element, event)
+      startTextObjectEditing(element, event, fragment)
       return
     }
     event.stopPropagation()
@@ -324,6 +338,20 @@ export function watchSlideEditing(host: HTMLElement, callbacks: SlideEditingCall
     const byteSpan = parseSourceSpan(element.getAttribute('data-peitho-src'))
     const quote = element.getAttribute('data-peitho-md')
     return byteSpan && quote !== null ? { kind: 'text', slot: element.closest<HTMLElement>('[data-studio-text]')?.dataset.studioText, byteSpan, quote, text: element.textContent ?? '', heading: Boolean(element.closest('h1,h2,h3,h4,h5,h6')) } : null
+  }
+  function focusCancelledText(fragment?: InlineEditFragment): void {
+    selectedFragment = fragment && currentInlineFragment(fragment)
+    if (selectedFragment) {
+      selectedText = selectedFragment.slot
+      selectedText.tabIndex = 0
+      markTextSelection(selectedText, true)
+    }
+    selectedText?.focus()
+    if (selectedFragment) {
+      const selection = getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(selectedFragment.range)
+    }
   }
   const handleActiveFieldClick = (target: Element): void => {
     if (!box || box.contains(target)) return
@@ -355,12 +383,17 @@ export function watchSlideEditing(host: HTMLElement, callbacks: SlideEditingCall
       markEmpty()
       return
     }
-    const context = listEditContext(destination.element, destination.target)
-    let { element, target: editTarget } = context
-    const { selectedElement, list } = context
-    selectedText = element; element.tabIndex = 0; markEmpty()
+    editDestination(event, destination)
+  }
+  const editDestination = (event: MouseEvent, destination: Extract<DOMEditTarget, { kind: 'edit' }>): void => {
+    const context = listEditContext(destination)
+    const { selectedElement, list, target: editTarget } = context
     const session = state.callbacks.edit(editTarget)
     if (!session) return
+    selectedFragment = undefined
+    const fragmentEditor = openFragmentEditor(destination.fragment)
+    let element = fragmentEditor?.field ?? context.element
+    selectedText = element; element.tabIndex = 0; markEmpty()
     // WKWebView needs the native mouse-down focus action to establish its
     // text input responder; DOM focus alone leaves the first click unable to type.
     if (event.type !== 'mousedown') event.preventDefault()
@@ -397,6 +430,7 @@ export function watchSlideEditing(host: HTMLElement, callbacks: SlideEditingCall
       field.removeEventListener('blur', blur)
       field.removeEventListener('compositionstart', compositionStart)
       field.removeEventListener('compositionend', compositionEnd)
+      fragmentEditor?.restore()
       if (listHost) listHost.replaceWith(...Array.from(listHost.childNodes))
       markEmpty()
     }
@@ -510,7 +544,7 @@ export function watchSlideEditing(host: HTMLElement, callbacks: SlideEditingCall
       e.stopPropagation()
       if (e.isComposing || composing) return
       if (list && handleListKey(e, list)) return
-      if (e.key === 'Escape') { e.preventDefault(); if (session.cancel()) { close(); selectedText?.focus() } }
+      if (e.key === 'Escape') { e.preventDefault(); if (session.cancel()) { close(); focusCancelledText(destination.fragment) } }
       if (e.key === 'Enter' && (editTarget?.kind === 'text' && editTarget.heading || e.metaKey || e.ctrlKey)) {
         e.preventDefault(); if (commit?.()) close()
       }

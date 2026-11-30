@@ -58,6 +58,8 @@ export interface PinSpot {
 
 export interface PinAnchor {
   quote: string
+  /** Which identical quote in source order the reviewer clicked. */
+  occurrence?: number
   x: number
   y: number
 }
