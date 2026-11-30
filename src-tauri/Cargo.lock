@@ -3641,8 +3641,8 @@ checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
 
 [[package]]
 name = "peitho-core"
-version = "1.48.1"
-source = "git+https://github.com/mizzy/peitho?tag=v1.48.1#93f33520cf8a8f0e142d9c3f2d41fd502bd0eb3f"
+version = "1.50.0"
+source = "git+https://github.com/mizzy/peitho?tag=v1.50.0#6fafa387fc360a8204bf324ba563db64502851bb"
 dependencies = [
  "html-escape",
  "katex-rs",
@@ -6619,7 +6619,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
