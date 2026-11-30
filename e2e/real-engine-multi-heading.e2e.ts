@@ -80,8 +80,7 @@ async function addComment(page: Page, target: Locator): Promise<void> {
   await page.locator('[data-comment-add]').click()
 }
 
-async function checkPinAfterReflow(page: Page, target: Locator): Promise<void> {
-  await page.getByRole('switch', { name: 'Preview as phone' }).click()
+async function expectPinOn(page: Page, target: Locator): Promise<void> {
   const pin = page.locator('[data-comment-pin]')
   await expect.poll(async () => {
     const [tip, box] = await Promise.all([pin.boundingBox(), target.boundingBox()])
@@ -89,6 +88,17 @@ async function checkPinAfterReflow(page: Page, target: Locator): Promise<void> {
     const y = tip.y + tip.height
     return tip.x >= box.x - 1 && tip.x <= box.x + box.width + 1 && y >= box.y - 1 && y <= box.y + box.height + 1
   }).toBe(true)
+}
+
+async function checkRestoredPin(page: Page, target: Locator): Promise<void> {
+  await expect(page.locator('[data-review-row="comment"]')).toHaveCount(1)
+  // Reload drops Studio's remembered pin coordinates; crit retains the quote and lines.
+  await page.reload()
+  await page.locator('[data-slide-row="0"]').click()
+  await expect(page.locator('[data-comment-pin="sent"]')).toHaveCount(1)
+  await expectPinOn(page, target)
+  await page.getByRole('switch', { name: 'Preview as phone' }).click()
+  await expectPinOn(page, target)
 }
 
 for (const trust of ['untrusted', 'trusted'] as const) {
@@ -141,25 +151,29 @@ for (const trust of ['untrusted', 'trusted'] as const) {
       await expect(emphasis.last()).toHaveCSS('color', 'rgb(12, 34, 56)')
     })
 
-    test('commenting on the second identical heading sends its Markdown and source line', async ({ page, deck }) => {
+    test('a sent comment on the second identical heading keeps its source line and pin after reload', async ({ page, deck }) => {
       const second = page.locator(`${PREVIEW} h1 em`).last()
       await addComment(page, second.locator('strong'))
-      await checkPinAfterReflow(page, second)
+      await page.getByRole('switch', { name: 'Preview as phone' }).click()
+      await expectPinOn(page, second)
       await page.locator('[data-review-send]').click()
       await expect.poll(() => deck.crit.calls.filter(call => call.method === 'addComments').map(call => call.args[0]))
         .toEqual([[expect.objectContaining({ startLine: 8, endLine: 8, quote: DUPLICATE })]])
+      await checkRestoredPin(page, second)
     })
   })
 }
 
-test('a pin on a paragraph stays on it when two headings share its exact Markdown', async ({ page, deck }) => {
+test('a sent pin on a paragraph survives reload when two headings share its exact Markdown', async ({ page, deck }) => {
   await page.locator('[data-slide-row="0"]').click()
   const paragraph = page.locator(`${PREVIEW} .slot-body p`)
   await addComment(page, paragraph.locator('strong'))
-  await checkPinAfterReflow(page, paragraph)
+  await page.getByRole('switch', { name: 'Preview as phone' }).click()
+  await expectPinOn(page, paragraph)
   await page.locator('[data-review-send]').click()
   await expect.poll(() => deck.crit.calls.filter(call => call.method === 'addComments').map(call => call.args[0]))
     .toEqual([[expect.objectContaining({ startLine: 12, endLine: 12, quote: DUPLICATE })]])
+  await checkRestoredPin(page, paragraph)
 })
 
 test('a plain heading under an aside with a display: contents slot can be edited independently', async ({ page, deck }) => {
