@@ -16,7 +16,7 @@ import { elementActionFor } from '../domain/elementAction'
 import { previewElementPlacement } from '../dom/elementPlacement'
 import { editorTextChange } from '../domain/editorText'
 import { clearedSlideText, textEditFor, textEditInsertion, slotTextInsertion, isMissingBodySlot, looseBodyEdit, removeImageSlot, type SlideEditTarget, type SlideEditSession } from '../domain/slideEdit'
-import { createTauriCritIpc } from '../ipc/critIpc'
+import { createTauriCritIpc, type ReviewSession } from '../ipc/critIpc'
 import {
   REVIEW_AUTHOR, REVIEW_POLL_MS, commentCountsBySlide, commentKeyOf, commentTargetOf, layoutClickTarget, layoutTargetLabel, layoutTargetOfComment, lineSelectionOf, newLayoutComment, newReviewComment, pollsForAgent,
   previewPinsOf, reviewProjection, reviewStatusText, slideIndexOfComment, slideSpans, targetLabel, editorLinesTarget, targetLines,
@@ -1668,9 +1668,15 @@ export function Studio() {
   let reviewGeneration = 0
   const [reviewedSource, setReviewedSource] = createSignal<string | null>(null)
   let roundSnapshot: { key: string; source: Promise<string | null> } | null = null
-  function readRoundSnapshot(session: Extract<Awaited<ReturnType<typeof critIpc.sessionStatus>>, { kind: 'found' }>): Promise<string | null> {
+  function readRoundSnapshot(session: ReviewSession): Promise<string | null> {
     const key = JSON.stringify([deck.deckPath(), session.id, session.port, session.file, session.reviewRound])
-    if (roundSnapshot?.key !== key) roundSnapshot = { key, source: critIpc.roundSource(session).catch(() => null) }
+    if (roundSnapshot?.key !== key) {
+      const source = critIpc.roundSource(session).catch(() => {
+        if (roundSnapshot?.source === source) roundSnapshot = null
+        return null
+      })
+      roundSnapshot = { key, source }
+    }
     return roundSnapshot.source
   }
   // Reads the session and its comments back from crit. Quiet on failure —
@@ -1686,7 +1692,7 @@ export function Studio() {
     const generation = ++reviewGeneration
     try {
       const session = (await critIpc.sessionStatus()) ?? { kind: 'none' as const }
-      const comments = session.kind === 'found' ? (await critIpc.listComments()) ?? [] : []
+      const comments = session.kind === 'found' ? (await critIpc.listComments(session)) ?? [] : []
       if (generation !== reviewGeneration) return
       const snapshot = session.kind === 'found' && comments.some(comment => comment.place.kind === 'deck' && comment.lines && comment.quote)
         ? await readRoundSnapshot(session) : null
@@ -2246,7 +2252,8 @@ export function Studio() {
 
   async function resolveReviewComment(id: string): Promise<void> {
     try {
-      review.setComments(await critIpc.resolveComment(id))
+      await critIpc.resolveComment(id)
+      await refreshReview()
     } catch (err) {
       review.setError(settings.messages().reviewFailed(String(err)))
     }

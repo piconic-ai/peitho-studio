@@ -1579,8 +1579,9 @@ fn crit_event_payload(signal: WatchSignal) -> &'static str {
 }
 
 /// The session a crit command talks to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CritTarget {
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CritTarget {
     id: String,
     port: u16,
     /// The deck's path as the session knows it.
@@ -1836,9 +1837,16 @@ pub fn crit_finish(window: WebviewWindow, session: State<PeithoSession>) -> Resu
 
 /// The comments in the deck's crit session, with their replies.
 #[tauri::command(async)]
-pub fn crit_list_comments(window: WebviewWindow, session: State<PeithoSession>) -> Result<Vec<ReviewComment>, String> {
+pub(crate) fn crit_list_comments(window: WebviewWindow, session: State<PeithoSession>, expected: Option<CritTarget>) -> Result<Vec<ReviewComment>, String> {
     let target = deck_crit_session(&session, window.label())?;
-    crit::list_all_comments(target.port, &target.file)
+    if expected.as_ref().is_some_and(|expected| expected != &target) {
+        return Err("crit switched review sessions".into());
+    }
+    let comments = crit::list_all_comments(target.port, &target.file)?;
+    if expected.is_some() && crit::current_round(target.port)? != target.review_round {
+        return Err("crit advanced to another review round".into());
+    }
+    Ok(comments)
 }
 
 /// The immutable deck text whose lines crit reports in this round.

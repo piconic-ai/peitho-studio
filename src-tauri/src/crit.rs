@@ -127,6 +127,10 @@ pub fn list_comments(port: u16, deck_file: &str) -> Result<Vec<ReviewComment>, S
     shapes::parse_comments(&get(port, &shapes::comments_endpoint(deck_file))?, &CommentPlace::Deck)
 }
 
+pub fn current_round(port: u16) -> Result<u32, String> {
+    Ok(shapes::parse_session_info(&get(port, "/api/session")?)?.review_round)
+}
+
 pub fn round_source(port: u16, file: &str, round: u32) -> Result<Option<String>, String> {
     #[derive(serde::Deserialize)]
     struct FileSnapshot {

@@ -727,6 +727,7 @@ export function pinOfQuote(quote: string | null, lines: LineRange | null = null)
  * deleting one of two identical runs can leave either one. */
 export function reviewProjection(original: string, live: string) {
   const limit = Math.min(original.length, live.length)
+  if (original === live) return { original, live, prefix: limit, suffix: limit }
   let prefix = 0
   while (prefix < limit && original[prefix] === live[prefix]) prefix++
   let suffix = 0
