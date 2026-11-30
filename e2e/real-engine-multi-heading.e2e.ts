@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test as base, type Locator, type Page } from '@playwright/test'
 import { createFakeCritIpc, type FakeCritIpc } from '../ipc/fakeCritIpc'
-import { editorContent } from './helpers/codeEditor'
+import { editorContent, editorText, fillEditor } from './helpers/codeEditor'
 import { mockTauri, type MockDeck } from './helpers/mockTauri'
 import { realEngineAvailable, startRealEngine } from './helpers/realEngine'
 
@@ -266,6 +266,43 @@ for (const { scenario, marker, editParagraph } of [
     await checkRestoredPin(page, first)
   })
 }
+
+const singleHeadingSource = SOURCE.replace(`## ${DUPLICATE}\n\n## ${DUPLICATE}`, `## ${DUPLICATE}`)
+  .replace(`:::\n\n${DUPLICATE}\n`, ':::\n\nAn unrelated paragraph.\n')
+const insertedHeading = test.extend({ source: singleHeadingSource })
+
+insertedHeading('a stale crit anchor does not move a new heading’s pin to the old heading when quote counts change', async ({ page, deck }) => {
+  await page.locator('[data-slide-row="0"]').click()
+  await expect.poll(() => deck.crit.calls.some(call => call.method === 'sessionStatus')).toBe(true)
+  // Simulate crit returning the line from the round snapshot, before the first heading was inserted.
+  captureCritAnchor(deck)
+  const oldHeading = `## ${DUPLICATE}`
+  const pair = `# ${DUPLICATE}\n\n${oldHeading}`
+  await fillEditor(page, (await editorText(page)).replace(oldHeading, pair))
+  const saved = singleHeadingSource.replace(oldHeading, pair)
+  await expect.poll(() => deck.source.trimEnd()).toBe(saved.trimEnd())
+  const headings = page.locator(`${PREVIEW} h1 em`)
+  await expect(headings).toHaveCount(2)
+  await addComment(page, headings.first().locator('strong'))
+  await page.locator('[data-review-send]').click()
+  await expect.poll(() => deck.crit.calls.filter(call => call.method === 'addComments').map(call => call.args[0]))
+    .toEqual([[expect.objectContaining({ startLine: 6, endLine: 6, quote: DUPLICATE })]])
+  await expect(page.locator('[data-review-row="comment"]')).toHaveCount(1)
+
+  const mention = `An unrelated paragraph mentions ${DUPLICATE}.`
+  await fillEditor(page, (await editorText(page)).replace('An unrelated paragraph.', mention))
+  await expect.poll(() => deck.source.trimEnd()).toBe(saved.replace('An unrelated paragraph.', mention).trimEnd())
+  await page.reload()
+  await page.locator('[data-slide-row="0"]').click()
+  await expect(page.locator('[data-comment-pin="sent"]')).toBeVisible()
+  const phone = page.getByRole('switch', { name: 'Preview as phone' })
+  await phone.click()
+  await expect(phone).toBeChecked()
+  await expect(headings).toHaveCount(2)
+  // The corner is also the temporary position while the resized canvas lays out.
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  expect(await Promise.all([pinOn(page, headings.first()), pinOn(page, headings.last())])).toEqual([false, false])
+})
 
 test('a sent pin on a paragraph survives reload when two headings share its exact Markdown', async ({ page, deck }) => {
   await page.locator('[data-slide-row="0"]').click()
