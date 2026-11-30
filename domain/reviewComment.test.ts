@@ -7,7 +7,7 @@ import { buildSlideText } from './slides'
 import {
   REVIEW_AUTHOR, liveReplies, rewriteUnsent, unsentBody,
   agentCommentBody, annotatedSpan, commentSlideKey, explicitSlideKey, charSpanOfByteSpan, commentCountsBySlide, commentTargetOf, excerpt, lineRangeOf, locateQuote,
-  awaitingAgentCount, newReviewComment, pollsForAgent, trimSpan, parseSourceSpan, pinOfQuote, previewPinsOf, relocateTarget, reviewStatusText, sendAvailability, slideIndexOfComment, slideIndexOfLine, slideSpans, targetKindOf, targetLabel,
+  awaitingAgentCount, newReviewComment, pollsForAgent, trimSpan, parseSourceSpan, pinOfQuote, previewPinsOf, regionForPin, relocateTarget, reviewStatusText, sendAvailability, slideIndexOfComment, slideIndexOfLine, slideSpans, targetKindOf, targetLabel,
   utf8OffsetToIndex, editorLinesTarget, targetLines, type CommentTarget, type PendingComment, type PendingReply, type PinSpot,
   fileLinesLabel, layoutAgentLabel, layoutClickTarget, layoutHtmlFile, layoutTargetLabel, layoutTargetOfComment, lineSelectionOf, newLayoutComment, slotAtPoint, slotNameOfClasses, splitLayoutLabel, type LayoutCommentTarget, type PendingLayoutComment,
 } from './reviewComment'
@@ -582,6 +582,37 @@ describe('pinOfQuote', () => {
   })
 })
 
+describe('regionForPin', () => {
+  const quote = '同じ'
+  const source = '😀\n<!-- 同じ -->\n# 同じ\n## 同じ\n'
+  const headingAt = (prefix: string) => {
+    const start = bytes(prefix)
+    return { quote, byteSpan: { start, end: start + bytes(quote) } }
+  }
+  const first = headingAt('😀\n<!-- 同じ -->\n# ')
+  const second = headingAt('😀\n<!-- 同じ -->\n# 同じ\n## ')
+  const regions = [first, second]
+  const anchor = { quote, x: 0, y: 0 }
+
+  test('Given identical headings and an unannotated copy, Then the saved lines identify the second rendered heading', () => {
+    expect(regionForPin(regions, { ...anchor, lines: { start: 4, end: 4 } }, source)).toBe(second)
+    expect(regionForPin(regions, { ...anchor, lines: { start: 2, end: 2 } }, source)).toBeUndefined()
+  })
+
+  test('Given stale bytes, changed lines, or two matches on the same lines, Then the pin keeps its fallback position', () => {
+    const onFourthLine = { ...anchor, lines: { start: 4, end: 4 } }
+    expect(regionForPin(regions, onFourthLine, source.replace('## 同じ', '## 別物'))).toBeUndefined()
+    expect(regionForPin(regions, { ...anchor, lines: { start: 4, end: 5 } }, source)).toBeUndefined()
+    const sameLine = '# 同じ 同じ'
+    expect(regionForPin([headingAt('# '), headingAt('# 同じ ')], { ...anchor, lines: { start: 1, end: 1 } }, sameLine)).toBeUndefined()
+  })
+
+  test('Given old quote-only and window-local occurrence anchors, Then they retain their original region selection', () => {
+    expect(regionForPin(regions, anchor, source)).toBe(first)
+    expect(regionForPin(regions, { ...anchor, occurrence: 1 }, source)).toBe(second)
+  })
+})
+
 describe('previewPinsOf', () => {
   const target: CommentTarget = { kind: 'heading', text: 'Hi', quote: 'Hi', offsetInSlide: 0 }
   const unsent = (id: string, slideKey: string, pin: PinSpot | null): PendingComment => ({ id, slideKey, target, pin, body: 'b', createdAt: '2026-09-29T00:00:00Z' })
@@ -620,7 +651,7 @@ describe('previewPinsOf', () => {
     const slideKeyOf = (comment: ReviewComment) => (comment.id === 'c3' ? 'b' : 'a')
     const pins = previewPinsOf('a', [onHeading, onSlide, elsewhere], {}, [], { kind: 'closed' }, slideKeyOf)
     expect(pins).toEqual([
-      { id: 'sent:c1', ...pinOfQuote('Hi'), number: 1, sent: true },
+      { id: 'sent:c1', ...pinOfQuote('Hi', onHeading.lines), number: 1, sent: true },
       { id: 'sent:c2', ...pinOfQuote(null), number: 2, sent: true },
     ])
   })
