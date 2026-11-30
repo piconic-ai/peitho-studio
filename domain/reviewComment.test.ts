@@ -7,7 +7,7 @@ import { buildSlideText } from './slides'
 import {
   REVIEW_AUTHOR, liveReplies, rewriteUnsent, unsentBody,
   agentCommentBody, annotatedSpan, commentSlideKey, explicitSlideKey, charSpanOfByteSpan, commentCountsBySlide, commentTargetOf, excerpt, lineRangeOf, locateQuote,
-  awaitingAgentCount, newReviewComment, pollsForAgent, trimSpan, parseSourceSpan, pinOfQuote, previewPinsOf, regionForPin, relocateTarget, reviewStatusText, sendAvailability, slideIndexOfComment, slideIndexOfLine, slideSpans, targetKindOf, targetLabel,
+  awaitingAgentCount, newReviewComment, pollsForAgent, trimSpan, parseSourceSpan, pinOfQuote, previewPinsOf, regionForPin, reviewProjection, relocateTarget, reviewStatusText, sendAvailability, slideIndexOfComment, slideIndexOfLine, slideSpans, targetKindOf, targetLabel,
   utf8OffsetToIndex, editorLinesTarget, targetLines, type CommentTarget, type PendingComment, type PendingReply, type PinSpot,
   fileLinesLabel, layoutAgentLabel, layoutClickTarget, layoutHtmlFile, layoutTargetLabel, layoutTargetOfComment, lineSelectionOf, newLayoutComment, slotAtPoint, slotNameOfClasses, splitLayoutLabel, type LayoutCommentTarget, type PendingLayoutComment,
 } from './reviewComment'
@@ -595,21 +595,47 @@ describe('regionForPin', () => {
   const anchor = { quote, x: 0, y: 0 }
 
   test('Given identical headings and an unannotated copy, Then the saved lines identify the second rendered heading', () => {
-    expect(regionForPin(regions, { ...anchor, lines: { start: 4, end: 4 } }, source)).toBe(second)
-    expect(regionForPin(regions, { ...anchor, lines: { start: 2, end: 2 } }, source)).toBeUndefined()
+    expect(regionForPin(regions, { ...anchor, lines: { start: 4, end: 4 } }, reviewProjection(source, source))).toBe(second)
+    expect(regionForPin(regions, { ...anchor, lines: { start: 2, end: 2 } }, reviewProjection(source, source))).toBeUndefined()
   })
 
   test('Given stale bytes, changed lines, or two matches on the same lines, Then the pin keeps its fallback position', () => {
     const onFourthLine = { ...anchor, lines: { start: 4, end: 4 } }
-    expect(regionForPin(regions, onFourthLine, source.replace('## 同じ', '## 別物'))).toBeUndefined()
-    expect(regionForPin(regions, { ...anchor, lines: { start: 4, end: 5 } }, source)).toBeUndefined()
+    expect(regionForPin(regions, onFourthLine, reviewProjection(source, source.replace('## 同じ', '## 別物')))).toBeUndefined()
+    expect(regionForPin(regions, { ...anchor, lines: { start: 4, end: 5 } }, reviewProjection(source, source))).toBeUndefined()
     const sameLine = '# 同じ 同じ'
-    expect(regionForPin([headingAt('# '), headingAt('# 同じ ')], { ...anchor, lines: { start: 1, end: 1 } }, sameLine)).toBeUndefined()
+    expect(regionForPin([headingAt('# '), headingAt('# 同じ ')], { ...anchor, lines: { start: 1, end: 1 } }, reviewProjection(sameLine, sameLine))).toBeUndefined()
+  })
+
+  test('Given a draft inserts lines before both headings, Then the second heading stays anchored before and after saving the draft', () => {
+    const live = '前書き\n\n' + source
+    const shifted = regions.map(region => ({ ...region, byteSpan: {
+      start: region.byteSpan.start + bytes('前書き\n\n'), end: region.byteSpan.end + bytes('前書き\n\n'),
+    } }))
+    expect(regionForPin(shifted, { ...anchor, lines: { start: 4, end: 4 } }, reviewProjection(source, live))).toBe(shifted[1])
+  })
+
+  test('Given either identical copy could have been deleted or a round has no snapshot, Then no live region is guessed', () => {
+    const one = '# 同じ\n'
+    const remaining = [{ quote, byteSpan: byteSpanOf(one, quote) }]
+    for (const line of [1, 2]) {
+      const saved = { ...anchor, lines: { start: line, end: line } }
+      expect(regionForPin(remaining, saved, reviewProjection(one + one, one))).toBeUndefined()
+      expect(regionForPin(remaining, saved, null)).toBeUndefined()
+    }
+  })
+
+  test('Given an identical heading was inserted, Then ambiguity on the original side also prevents relocation', () => {
+    const heading = '# 同じ\n'
+    const original = heading.repeat(2)
+    const live = heading.repeat(3)
+    const regions = [0, 1, 2].map(index => headingAt(heading.repeat(index) + '# '))
+    expect(regionForPin(regions, { ...anchor, lines: { start: 2, end: 2 } }, reviewProjection(original, live))).toBeUndefined()
   })
 
   test('Given old quote-only and window-local occurrence anchors, Then they retain their original region selection', () => {
-    expect(regionForPin(regions, anchor, source)).toBe(first)
-    expect(regionForPin(regions, { ...anchor, occurrence: 1 }, source)).toBe(second)
+    expect(regionForPin(regions, anchor, reviewProjection(source, source))).toBe(first)
+    expect(regionForPin(regions, { ...anchor, occurrence: 1 }, reviewProjection(source, source))).toBe(second)
   })
 })
 
