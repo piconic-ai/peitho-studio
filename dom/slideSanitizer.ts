@@ -6,8 +6,21 @@
 // DOMPurify parses in an inert document, so nothing runs while it works.
 // Lives in `dom/` because DOMPurify needs a real DOM.
 
-import DOMPurify, { type RemovedAttribute, type RemovedElement } from 'dompurify'
+import createDOMPurify, { type RemovedAttribute, type RemovedElement } from 'dompurify'
+import { EDIT_MARKER_PREFIX, formatEditMarker, parseEditMarker } from '../domain/editMarker'
 import { isExecutableRemoval, type RemovedContent } from '../domain/scriptTrust'
+
+// Keep only Peitho boundaries. Re-encode the parsed Markdown before the
+// sanitizer checks XML safety and before the canvas reparses the HTML.
+const purifier = createDOMPurify()
+if (purifier.isSupported) {
+  purifier.addHook('uponSanitizeElement', (node, event) => {
+    if (!(node instanceof Comment)) return
+    const isMarker = node.data.startsWith(EDIT_MARKER_PREFIX)
+    event.allowedTags['#comment'] = isMarker
+    if (isMarker) node.data = formatEditMarker(parseEditMarker(node.data))
+  })
+}
 
 // DOMPurify's defaults already drop these; listed so the intent survives a
 // change of defaults. Styling survives on purpose (`<style>`, `class`,
@@ -42,8 +55,8 @@ export interface SanitizedSlide {
 /** `html` with its scripts, event handlers, `javascript:` URLs and
  * embedded documents removed. */
 export function sanitizeSlideHtml(html: string): SanitizedSlide {
-  const clean = DOMPurify.sanitize(html, SANITIZE_CONFIG)
-  const blockedScripts = DOMPurify.removed.some(entry => {
+  const clean = purifier.sanitize(html, SANITIZE_CONFIG)
+  const blockedScripts = purifier.removed.some(entry => {
     const removal = describeRemoval(entry)
     return removal !== null && isExecutableRemoval(removal)
   })

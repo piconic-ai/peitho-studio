@@ -345,3 +345,26 @@ describe('stripEditAnnotations', () => {
     expect(stripEditAnnotations('<div data-peitho-src="custom">x</div>')).toBe('<div data-peitho-src="custom">x</div>')
   })
 })
+
+test('multiple inline headings retain separate boundaries when draft offsets are restored', () => {
+  const first = '<!--peitho-edit {"start":10,"end":14,"md":"猫!"}-->'
+  const second = '<!--peitho-edit {"start":20,"end":23,"md":"*B*"}-->'
+  const separator = '<!--peitho-edit null-->'
+  const rendered = first + '猫!' + separator + ' ' + second + '<em>B</em>'
+  expect(mapEditAnnotations(rendered, ({ start, end }) => start === 10 ? { start: start - 2, end: end - 2 } : null))
+    .toBe('<!--peitho-edit {"start":8,"end":12,"md":"猫!"}-->猫!' + separator + ' ' + separator + '<em>B</em>')
+  expect(stripEditAnnotations(rendered)).toBe('猫! <em>B</em>')
+})
+
+test('marker literals in layout scripts, styles and attribute values are preserved', () => {
+  const marker = '<!--peitho-edit null-->'
+  const layout = `<section title='${marker}'><script>const example = "${marker}"</script><style>p::after { content: "${marker}" }</style><!-- ordinary --></section>`
+  expect(stripEditAnnotations(layout)).toBe(layout)
+  expect(mapEditAnnotations(layout, () => null)).toBe(layout)
+})
+
+test('a literal script tag in heading Markdown cannot hide the next asset from URL resolution', () => {
+  const marker = String.raw`<!--peitho-edit {"start":4,"end":12,"md":"<script\u003e"}-->`
+  const html = marker + '<code>&lt;script&gt;</code><img src="assets/photo.png"><script></script>'
+  expect(absolutizeFragmentUrls(html, 'http://localhost/')).toBe(html.replace('assets/photo.png', 'http://localhost/assets/photo.png'))
+})
