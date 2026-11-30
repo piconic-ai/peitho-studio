@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test as base, type Locator, type Page } from '@playwright/test'
 import { createFakeCritIpc, type FakeCritIpc } from '../ipc/fakeCritIpc'
+import { editorContent } from './helpers/codeEditor'
 import { mockTauri, type MockDeck } from './helpers/mockTauri'
 import { realEngineAvailable, startRealEngine } from './helpers/realEngine'
 
@@ -14,13 +15,14 @@ const SOURCE = [
 const PREVIEW = '[data-preview-host]'
 const BANNER = '[data-script-trust-banner]'
 
-const test = base.extend<{ deck: MockDeck & { crit: FakeCritIpc } }>({
-  deck: async ({ page }, use, testInfo) => {
+const test = base.extend<{ source: string; deck: MockDeck & { crit: FakeCritIpc } }>({
+  source: [SOURCE, { option: true }],
+  deck: async ({ page, source }, use, testInfo) => {
     const dir = testInfo.outputPath('deck')
     mkdirSync(join(dir, 'layouts'), { recursive: true })
     mkdirSync(join(dir, 'css'))
     const deckPath = join(dir, 'deck.md')
-    writeFileSync(deckPath, SOURCE)
+    writeFileSync(deckPath, source)
     writeFileSync(join(dir, 'layouts/multi-title.html'),
       '<section><h1><slot name="title" accepts="inline" arity="1..*"></slot></h1>'
       + '<slot name="body" accepts="blocks" arity="0..*"></slot>'
@@ -33,7 +35,7 @@ const test = base.extend<{ deck: MockDeck & { crit: FakeCritIpc } }>({
     const engine = startRealEngine()
     try {
       const deck = {
-        source: SOURCE, deckPath, crit: createFakeCritIpc(),
+        source, deckPath, crit: createFakeCritIpc(),
         realEngine: async (cmd: string, args: Record<string, unknown>) => {
           const result = await engine.invoke(deckPath, cmd, args)
           // The window supplies the asset server URL that opens the review panel.
@@ -80,14 +82,15 @@ async function addComment(page: Page, target: Locator): Promise<void> {
   await page.locator('[data-comment-add]').click()
 }
 
+async function pinOn(page: Page, target: Locator): Promise<boolean> {
+  const [tip, box] = await Promise.all([page.locator('[data-comment-pin]').boundingBox(), target.boundingBox()])
+  if (!tip || !box) return false
+  const y = tip.y + tip.height
+  return tip.x >= box.x - 1 && tip.x <= box.x + box.width + 1 && y >= box.y - 1 && y <= box.y + box.height + 1
+}
+
 async function expectPinOn(page: Page, target: Locator): Promise<void> {
-  const pin = page.locator('[data-comment-pin]')
-  await expect.poll(async () => {
-    const [tip, box] = await Promise.all([pin.boundingBox(), target.boundingBox()])
-    if (!tip || !box) return false
-    const y = tip.y + tip.height
-    return tip.x >= box.x - 1 && tip.x <= box.x + box.width + 1 && y >= box.y - 1 && y <= box.y + box.height + 1
-  }).toBe(true)
+  await expect.poll(() => pinOn(page, target)).toBe(true)
 }
 
 async function checkRestoredPin(page: Page, target: Locator): Promise<void> {
@@ -163,6 +166,45 @@ for (const trust of ['untrusted', 'trusted'] as const) {
     })
   })
 }
+
+const duplicateHeadings = test.extend({ source: SOURCE.replace('# Plain 東京\n\n', '') })
+
+duplicateHeadings('inserting a paragraph above a restored duplicate keeps its pin on the second heading before and after autosave', async ({ page, deck }) => {
+  const original = deck.source
+  await page.locator('[data-slide-row="0"]').click()
+  const headings = page.locator(`${PREVIEW} h1 em`)
+  const second = headings.last()
+  await addComment(page, second.locator('strong'))
+  await page.locator('[data-review-send]').click()
+  await expect.poll(() => deck.crit.calls.filter(call => call.method === 'addComments').map(call => call.args[0]))
+    .toEqual([[expect.objectContaining({ startLine: 6, endLine: 6, quote: DUPLICATE })]])
+  await checkRestoredPin(page, second)
+
+  const saved = Promise.withResolvers<void>()
+  let writing = false
+  deck.beforeSave = async () => { writing = true; await saved.promise }
+  const pinnedHeading = async () => {
+    if (await pinOn(page, second)) return 'second'
+    return await pinOn(page, headings.first()) ? 'first' : 'neither'
+  }
+  const phone = page.getByRole('switch', { name: 'Preview as phone' })
+  try {
+    await editorContent(page).click()
+    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.insertText('New paragraph\n\n')
+    await expect(page.locator(`${PREVIEW} .slot-body p`).first()).toHaveText('New paragraph')
+    await expect.poll(() => writing).toBe(true)
+    expect(deck.source).toBe(original)
+    // The first heading now occupies crit's original line 6. Reflow forces a fresh placement.
+    await phone.click()
+    await expect.configure({ soft: true }).poll(pinnedHeading, { message: 'while the write is pending' }).toBe('second')
+  } finally {
+    saved.resolve()
+  }
+  await expect.poll(() => deck.source.trimEnd()).toBe(original.replace('::: {slot=title}', 'New paragraph\n\n::: {slot=title}').trimEnd())
+  await phone.click()
+  await expect.poll(pinnedHeading, { message: 'after autosave' }).toBe('second')
+})
 
 test('a sent pin on a paragraph survives reload when two headings share its exact Markdown', async ({ page, deck }) => {
   await page.locator('[data-slide-row="0"]').click()
