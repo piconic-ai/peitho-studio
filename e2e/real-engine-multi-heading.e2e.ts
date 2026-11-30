@@ -206,6 +206,33 @@ duplicateHeadings('inserting a paragraph above a restored duplicate keeps its pi
   await expect.poll(pinnedHeading, { message: 'after autosave' }).toBe('second')
 })
 
+for (const [levels, marker] of [['different heading levels', '#'], ['identical Markdown lines', '##']] as const) {
+  const source = SOURCE.replace('# Plain 東京\n\n', '').replace(`## ${DUPLICATE}`, `${marker} ${DUPLICATE}`)
+  const editedRound = test.extend({ source })
+  editedRound(`a new comment on the first duplicate (${levels}) after autosave stays there after reopening`, async ({ page, deck }) => {
+    await page.locator('[data-slide-row="0"]').click()
+    await expect.poll(() => deck.crit.calls.some(call => call.method === 'sessionStatus')).toBe(true)
+    await editorContent(page).click()
+    await page.keyboard.press('ControlOrMeta+Home')
+    await page.keyboard.insertText('New paragraph\n\n')
+    const saved = source.replace('::: {slot=title}', 'New paragraph\n\n::: {slot=title}')
+    await expect.poll(() => deck.source.trimEnd()).toBe(saved.trimEnd())
+
+    // crit records the complete file lines when a comment arrives, separately from its quote.
+    const savedLines = deck.source.split('\n')
+    const list = deck.crit.listComments
+    deck.crit.listComments = async () => (await list()).map(comment => comment.lines ? {
+      ...comment, anchor: savedLines.slice(comment.lines.start - 1, comment.lines.end).join('\n'),
+    } : comment)
+    const first = page.locator(`${PREVIEW} h1 em`).first()
+    await addComment(page, first.locator('strong'))
+    await page.locator('[data-review-send]').click()
+    await expect.poll(() => deck.crit.calls.filter(call => call.method === 'addComments').map(call => call.args[0]))
+      .toEqual([[expect.objectContaining({ startLine: 6, endLine: 6, quote: DUPLICATE })]])
+    await checkRestoredPin(page, first)
+  })
+}
+
 test('a sent pin on a paragraph survives reload when two headings share its exact Markdown', async ({ page, deck }) => {
   await page.locator('[data-slide-row="0"]').click()
   const paragraph = page.locator(`${PREVIEW} .slot-body p`)
