@@ -2257,6 +2257,7 @@ export function Studio() {
   const [placedPins, setPlacedPins] = createSignal<PreviewPin[]>([])
   createEffect(() => {
     const pins = previewPins()
+    const source = render.renderedSource()
     const key = selectedSlideKey()
     if (key !== null) render.previewFragmentOf(key)
     previewCanvasWidth()
@@ -2265,8 +2266,8 @@ export function Studio() {
     let stopWatching = () => {}
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
-        setPlacedPins(placePreviewPins(pins))
-        if (pins.some(pin => pin.anchor !== null)) stopWatching = watchPreviewLayout(() => setPlacedPins(placePreviewPins(pins)))
+        setPlacedPins(placePreviewPins(pins, source))
+        if (pins.some(pin => pin.anchor !== null)) stopWatching = watchPreviewLayout(() => setPlacedPins(placePreviewPins(pins, source)))
       })
     })
     return () => {

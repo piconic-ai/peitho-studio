@@ -17,7 +17,7 @@ import { canvasImageOrder } from '../domain/imageOrder'
 // unit-tested (a real DOM), covered by `e2e/review-comments.e2e.ts`.
 
 import { fractionInRect, pinInSlide, type Point } from '../domain/geometry'
-import { parseSourceSpan, targetKindOf, type PreviewClick, type PreviewHit, type PreviewPin } from '../domain/reviewComment'
+import { parseSourceSpan, regionForPin, targetKindOf, type PreviewClick, type PreviewHit, type PreviewPin } from '../domain/reviewComment'
 
 export type { PreviewClick }
 
@@ -94,7 +94,7 @@ function commentAt(target: Element, slide: Element, event: MouseEvent) {
   const point = box && fractionInRect(at, box.getBoundingClientRect())
   if (!point || !quote) return { hit, anchor: null }
   const matches = quoteRegions(slide).filter(region => region.quote === quote)
-  const index = matches.findIndex(region => fragment ? region.start === fragment.start : region.box === annotated)
+  const index = matches.findIndex(region => fragment ? region.byteSpan?.start === fragment.start : region.box === annotated)
   return { hit, anchor: index > 0 ? { quote, ...point, occurrence: index } : { quote, ...point } }
 }
 
@@ -122,12 +122,12 @@ function hitOf(annotated: Element | null): PreviewHit | null {
 
 function quoteRegions(slide: Element) {
   const elements = Array.from(slide.querySelectorAll<HTMLElement>('[data-peitho-md]'), element => ({
-    quote: element.dataset.peithoMd, start: parseSourceSpan(element.dataset.peithoSrc ?? null)?.start, box: element,
+    quote: element.dataset.peithoMd, byteSpan: parseSourceSpan(element.dataset.peithoSrc), box: element,
   }))
   const fragments = Array.from(inlineEditFragments(slide), fragment => ({
-    quote: fragment.md, start: fragment.start, box: fragment.range,
+    quote: fragment.md, byteSpan: { start: fragment.start, end: fragment.end }, box: fragment.range,
   }))
-  return [...elements, ...fragments].sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity))
+  return [...elements, ...fragments].sort((a, b) => (a.byteSpan?.start ?? Infinity) - (b.byteSpan?.start ?? Infinity))
 }
 
 /** Puts the caret in the comment box (`CommentBox.tsx`) once it shows. */
@@ -140,7 +140,7 @@ export function focusCommentBox(): void {
  * so the spot a pin was put on as a fraction of the slide no longer holds.
  * A pin whose element isn't there (edited away, or not rendered yet) keeps
  * its own `x`/`y`. */
-export function placePreviewPins(pins: readonly PreviewPin[]): PreviewPin[] {
+export function placePreviewPins(pins: readonly PreviewPin[], renderedSource: string): PreviewPin[] {
   const root = document.querySelector('[data-preview-host]')?.shadowRoot ?? null
   const slide = root?.querySelector('.peitho-slide') ?? null
   if (root === null || slide === null || pins.every(pin => pin.anchor === null)) return [...pins]
@@ -149,7 +149,7 @@ export function placePreviewPins(pins: readonly PreviewPin[]): PreviewPin[] {
   return pins.map(pin => {
     const anchor = pin.anchor
     if (anchor === null) return pin
-    const element = regions.filter(region => region.quote === anchor.quote)[anchor.occurrence ?? 0]?.box
+    const element = regionForPin(regions, anchor, renderedSource)?.box
     const placed = element === undefined ? null : pinInSlide(anchor, element.getBoundingClientRect(), slideRect)
     return placed === null ? pin : { ...pin, ...placed }
   })

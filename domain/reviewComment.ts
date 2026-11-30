@@ -60,6 +60,8 @@ export interface PinAnchor {
   quote: string
   /** Which identical quote in source order the reviewer clicked. */
   occurrence?: number
+  /** crit's source lines when a reopened review has no saved click position. */
+  lines?: LineRange
   x: number
   y: number
 }
@@ -715,9 +717,24 @@ export type SentPins = Readonly<Record<string, readonly { slideKey: string; pin:
  * (it was sent before this window opened, or not from Studio): on the
  * top-left corner of the element its Markdown (`quote`) is, else of the
  * slide. */
-export function pinOfQuote(quote: string | null): PinSpot {
+export function pinOfQuote(quote: string | null, lines: LineRange | null = null): PinSpot {
   const corner = { x: 0.02, y: 0.06 }
-  return quote === null || quote === '' ? { ...corner, anchor: null } : { ...corner, anchor: { quote, x: 0, y: 0 } }
+  return quote === null || quote === '' ? { ...corner, anchor: null } : { ...corner, anchor: { quote, x: 0, y: 0, ...(lines && { lines }) } }
+}
+
+/** Match crit's persisted quote and lines against the rendered annotations.
+ * Window-local pins retain their clicked occurrence across reflows. */
+export function regionForPin<T extends { quote?: string; byteSpan: CharSpan | null }>(regions: readonly T[], anchor: PinAnchor, source: string): T | undefined {
+  const matches = regions.filter(region => region.quote === anchor.quote)
+  const lines = anchor.lines
+  if (!lines) return matches[anchor.occurrence ?? 0]
+  const onLines = matches.filter(region => {
+    const span = region.byteSpan && annotatedSpan(source, region.byteSpan, anchor.quote)
+    if (!span) return false
+    const actual = lineRangeOf(source, span)
+    return actual.start === lines.start && actual.end === lines.end
+  })
+  return onLines.length === 1 ? onLines[0] : undefined
 }
 
 /** The pins slide `slideKey` shows, numbered in order: the unresolved
@@ -759,7 +776,7 @@ function sentCommentPin(
 ): PinSpot | null {
   const sent = Object.hasOwn(sentPins, comment.body) ? sentPins[comment.body][nth] : undefined
   if (sent?.pin != null) return sent.slideKey === slideKey ? sent.pin : null
-  return slideKeyOf(comment) === slideKey ? pinOfQuote(comment.quote) : null
+  return slideKeyOf(comment) === slideKey ? pinOfQuote(comment.quote, comment.lines) : null
 }
 
 /** Which of `slides` (each with its span in `source`) line `line` of
