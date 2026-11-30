@@ -388,12 +388,16 @@ export function watchSlideEditing(host: HTMLElement, callbacks: SlideEditingCall
   const editDestination = (event: MouseEvent, destination: Extract<DOMEditTarget, { kind: 'edit' }>): void => {
     const context = listEditContext(destination)
     const { selectedElement, list, target: editTarget } = context
+    selectedFragment = destination.fragment
+    let element = context.element
+    selectedText = element; element.tabIndex = 0; markEmpty()
     const session = state.callbacks.edit(editTarget)
     if (!session) return
-    selectedFragment = undefined
     const fragmentEditor = openFragmentEditor(destination.fragment)
-    let element = fragmentEditor?.field ?? context.element
-    selectedText = element; element.tabIndex = 0; markEmpty()
+    if (fragmentEditor) {
+      element = fragmentEditor.field
+      selectedText = element; element.tabIndex = 0; markEmpty()
+    }
     // WKWebView needs the native mouse-down focus action to establish its
     // text input responder; DOM focus alone leaves the first click unable to type.
     if (event.type !== 'mousedown') event.preventDefault()
