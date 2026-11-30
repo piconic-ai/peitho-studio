@@ -1841,6 +1841,16 @@ pub fn crit_list_comments(window: WebviewWindow, session: State<PeithoSession>) 
     crit::list_all_comments(target.port, &target.file)
 }
 
+/// The immutable deck text whose lines crit reports in this round.
+#[tauri::command(async)]
+pub fn crit_round_source(window: WebviewWindow, session: State<PeithoSession>, id: String, port: u16, file: String, review_round: u32) -> Result<Option<String>, String> {
+    let target = deck_crit_session(&session, window.label())?;
+    if target != (CritTarget { id, port, file, review_round }) {
+        return Ok(None);
+    }
+    crit::round_source(target.port, &target.file, target.review_round)
+}
+
 /// Every window's deck settings, and which window the Edit menu's
 /// deck-setting items follow (see `deck_menu::DeckSettingsRegistry`).
 /// Keyed by window label, like `PeithoSession`: each window reports its own

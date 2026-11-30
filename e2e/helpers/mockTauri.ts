@@ -510,6 +510,7 @@ function deckFileEntries(deck: MockDeck): { path: string; kind: 'dir' | 'file'; 
  * `page.goto('/')`. */
 export async function mockTauri(page: Page, deck: MockDeck): Promise<void> {
   let savedLayouts = 0
+  const critRoundSources = new Map<string, string>()
   // Mirrors `sync_crit_watch` in peitho.rs: crit's events reach this window.
   deck.crit?.onReviewEvent(event => {
     page.evaluate(payload => {
@@ -756,7 +757,15 @@ export async function mockTauri(page: Page, deck: MockDeck): Promise<void> {
         return null
       case 'get_about_info': return deck.aboutInfo ?? DEFAULT_ABOUT_INFO
       case 'crit_bundled_path': return deck.crit?.bundledCritPath() ?? null
-      case 'crit_session_status': return deck.crit?.sessionStatus() ?? null
+      case 'crit_session_status': {
+        const session = await deck.crit?.sessionStatus()
+        if (session?.kind === 'found') {
+          const key = JSON.stringify([session.id, session.port, session.file, session.reviewRound])
+          if (!critRoundSources.has(key)) critRoundSources.set(key, deck.source)
+        }
+        return session ?? null
+      }
+      case 'crit_round_source': return critRoundSources.get(JSON.stringify([args.id, args.port, args.file, args.reviewRound])) ?? null
       case 'crit_start_session': return deck.crit?.startSession() ?? null
       case 'crit_add_comments': return deck.crit?.addComments(args.comments as NewReviewComment[]) ?? null
       case 'crit_add_layout_comments': return deck.crit?.addLayoutComments(args.comments as NewLayoutComment[]) ?? null

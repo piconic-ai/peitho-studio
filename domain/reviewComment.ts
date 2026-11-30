@@ -722,16 +722,43 @@ export function pinOfQuote(quote: string | null, lines: LineRange | null = null)
   return quote === null || quote === '' ? { ...corner, anchor: null } : { ...corner, anchor: { quote, x: 0, y: 0, ...(lines && { lines }) } }
 }
 
-/** Match crit's persisted quote and lines against the rendered annotations.
- * Window-local pins retain their clicked occurrence across reflows. */
-export function regionForPin<T extends { quote?: string; byteSpan: CharSpan | null }>(regions: readonly T[], anchor: PinAnchor, source: string): T | undefined {
+/** Offsets in the unchanged prefix and suffix identify the same source
+ * text in the reviewed round and the live deck. The edges can overlap:
+ * deleting one of two identical runs can leave either one. */
+export function reviewProjection(original: string, live: string) {
+  const limit = Math.min(original.length, live.length)
+  let prefix = 0
+  while (prefix < limit && original[prefix] === live[prefix]) prefix++
+  let suffix = 0
+  while (suffix < limit && original[original.length - 1 - suffix] === live[live.length - 1 - suffix]) suffix++
+  return { original, live, prefix, suffix }
+}
+
+type ReviewProjection = ReturnType<typeof reviewProjection>
+
+function originalSpan(span: CharSpan, projection: ReviewProjection): CharSpan | null {
+  const { original, live, prefix, suffix } = projection
+  const shift = original.length - live.length
+  const inPrefix = span.end <= prefix
+  const inSuffix = span.start >= live.length - suffix
+  if (!inPrefix && !inSuffix) return null
+  const mapped = inPrefix ? span : { start: span.start + shift, end: span.end + shift }
+  const originalOverlap = mapped.end <= prefix && mapped.start >= original.length - suffix
+  return shift !== 0 && ((inPrefix && inSuffix) || originalOverlap) ? null : mapped
+}
+
+/** Match crit's lines in their round snapshot. A live annotation must
+ * project to the same quote in that snapshot before it can host the pin. */
+export function regionForPin<T extends { quote?: string; byteSpan: CharSpan | null }>(regions: readonly T[], anchor: PinAnchor, projection: ReviewProjection | null): T | undefined {
   const matches = regions.filter(region => region.quote === anchor.quote)
   const lines = anchor.lines
   if (!lines) return matches[anchor.occurrence ?? 0]
+  if (!projection) return undefined
   const onLines = matches.filter(region => {
-    const span = region.byteSpan && annotatedSpan(source, region.byteSpan, anchor.quote)
-    if (!span) return false
-    const actual = lineRangeOf(source, span)
+    const live = region.byteSpan && annotatedSpan(projection.live, region.byteSpan, anchor.quote)
+    const original = live && originalSpan(live, projection)
+    if (!original) return false
+    const actual = lineRangeOf(projection.original, original)
     return actual.start === lines.start && actual.end === lines.end
   })
   return onLines.length === 1 ? onLines[0] : undefined
@@ -776,7 +803,7 @@ function sentCommentPin(
 ): PinSpot | null {
   const sent = Object.hasOwn(sentPins, comment.body) ? sentPins[comment.body][nth] : undefined
   if (sent?.pin != null) return sent.slideKey === slideKey ? sent.pin : null
-  return slideKeyOf(comment) === slideKey ? pinOfQuote(comment.quote, comment.lines) : null
+  return slideKeyOf(comment) === slideKey ? pinOfQuote(comment.outdatedPosition ? null : comment.quote, comment.lines) : null
 }
 
 /** Which of `slides` (each with its span in `source`) line `line` of

@@ -3,7 +3,7 @@
 import { moveImageOrder, type ImageOrderAction } from '../domain/imageOrder'
 
 import { suppressNativeContextMenu } from '../dom/nativeContextMenu'
-import { createSignal, createMemo, createEffect, onMount, onCleanup, untrack } from '@barefootjs/client'
+import { batch, createSignal, createMemo, createEffect, onMount, onCleanup, untrack } from '@barefootjs/client'
 import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { createTauriDeckIpc } from '../ipc/deckIpc'
@@ -19,7 +19,7 @@ import { clearedSlideText, textEditFor, textEditInsertion, slotTextInsertion, is
 import { createTauriCritIpc } from '../ipc/critIpc'
 import {
   REVIEW_AUTHOR, REVIEW_POLL_MS, commentCountsBySlide, commentKeyOf, commentTargetOf, layoutClickTarget, layoutTargetLabel, layoutTargetOfComment, lineSelectionOf, newLayoutComment, newReviewComment, pollsForAgent,
-  previewPinsOf, reviewStatusText, slideIndexOfComment, slideSpans, targetLabel, editorLinesTarget, targetLines,
+  previewPinsOf, reviewProjection, reviewStatusText, slideIndexOfComment, slideSpans, targetLabel, editorLinesTarget, targetLines,
   type CommentTarget, type LayoutCommentTarget, type PreviewPin,
 } from '../domain/reviewComment'
 import { agentConnectCommand, agentConnectPrompt, agentGoneQuiet, connectTargetOf, showsConnectGuide } from '../domain/agentConnect'
@@ -181,6 +181,9 @@ export function Studio() {
     // its build errors to the agent (`dispatchBuildErrorReport`) as soon
     // as `markRenderFailed` below records them, and a reset after that
     // would forget them.
+    reviewGeneration++
+    roundSnapshot = null
+    setReviewedSource(null)
     review.reset()
     try {
       const info = await deckIpc.openDeck(path)
@@ -1663,6 +1666,13 @@ export function Studio() {
   }
 
   let reviewGeneration = 0
+  const [reviewedSource, setReviewedSource] = createSignal<string | null>(null)
+  let roundSnapshot: { key: string; source: Promise<string | null> } | null = null
+  function readRoundSnapshot(session: Extract<Awaited<ReturnType<typeof critIpc.sessionStatus>>, { kind: 'found' }>): Promise<string | null> {
+    const key = JSON.stringify([deck.deckPath(), session.id, session.port, session.file, session.reviewRound])
+    if (roundSnapshot?.key !== key) roundSnapshot = { key, source: critIpc.roundSource(session).catch(() => null) }
+    return roundSnapshot.source
+  }
   // Reads the session and its comments back from crit. Quiet on failure —
   // without crit (a dev build that never ran `crit:fetch`) there is simply
   // no session; acting on one is what reports errors.
@@ -1678,8 +1688,14 @@ export function Studio() {
       const session = (await critIpc.sessionStatus()) ?? { kind: 'none' as const }
       const comments = session.kind === 'found' ? (await critIpc.listComments()) ?? [] : []
       if (generation !== reviewGeneration) return
-      review.setSession(session)
-      review.setComments(comments)
+      const snapshot = session.kind === 'found' && comments.some(comment => comment.place.kind === 'deck' && comment.lines && comment.quote)
+        ? await readRoundSnapshot(session) : null
+      if (generation !== reviewGeneration) return
+      batch(() => {
+        setReviewedSource(snapshot)
+        review.setSession(session)
+        review.setComments(comments)
+      })
     } catch {
       if (generation !== reviewGeneration) return
       review.setSession({ kind: 'none' })
@@ -2257,7 +2273,8 @@ export function Studio() {
   const [placedPins, setPlacedPins] = createSignal<PreviewPin[]>([])
   createEffect(() => {
     const pins = previewPins()
-    const source = render.renderedSource()
+    const original = reviewedSource()
+    const projection = original === null ? null : reviewProjection(original, render.renderedSource())
     const key = selectedSlideKey()
     if (key !== null) render.previewFragmentOf(key)
     previewCanvasWidth()
@@ -2266,8 +2283,8 @@ export function Studio() {
     let stopWatching = () => {}
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
-        setPlacedPins(placePreviewPins(pins, source))
-        if (pins.some(pin => pin.anchor !== null)) stopWatching = watchPreviewLayout(() => setPlacedPins(placePreviewPins(pins, source)))
+        setPlacedPins(placePreviewPins(pins, projection))
+        if (pins.some(pin => pin.anchor !== null)) stopWatching = watchPreviewLayout(() => setPlacedPins(placePreviewPins(pins, projection)))
       })
     })
     return () => {

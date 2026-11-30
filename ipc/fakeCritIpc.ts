@@ -168,6 +168,7 @@ export function createFakeCritIpc(options: FakeCritOptions = {}): FakeCritIpc {
       found().agentWaiting = false
       emit('finished')
     },
+    roundSource: async () => null,
     listComments: async () => {
       record('listComments')
       found()

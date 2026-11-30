@@ -46,6 +46,7 @@ export interface CritIpc {
   finish(): Promise<void>
   /** Every comment Studio shows: the deck's, its layouts', the review's. */
   listComments(): Promise<ReviewComment[]>
+  roundSource(session: Extract<CritDeckSession, { kind: 'found' }>): Promise<string | null>
   /** The layout folders (`layouts`, `css`) the deck has, which its review
    * session covers: the agent's `crit` must name the same ones to join it. */
   sessionDirs(): Promise<string[]>
@@ -64,6 +65,7 @@ export function createTauriCritIpc(): CritIpc {
     resolveComment: id => invoke('crit_resolve_comment', { id }),
     finish: () => invoke('crit_finish'),
     listComments: () => invoke('crit_list_comments'),
+    roundSource: ({ id, port, file, reviewRound }) => invoke('crit_round_source', { id, port, file, reviewRound }),
     sessionDirs: () => invoke('crit_session_dirs'),
     onReviewEvent: callback => subscribeToThisWindowWithPayload<unknown>('crit-review', payload => {
       const event = parseCritReviewEvent(payload)

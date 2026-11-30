@@ -316,6 +316,7 @@ pub struct ReviewComment {
     pub place: CommentPlace,
     /// `None` for a comment on the whole file (crit's line 0).
     pub lines: Option<LineRange>,
+    pub outdated_position: bool,
     pub body: String,
     /// The Markdown the comment was made on, as Studio sent it.
     pub quote: Option<String>,
@@ -341,6 +342,10 @@ struct CommentJson {
     id: String,
     #[serde(default)]
     start_line: i64,
+    #[serde(default)]
+    side: Option<String>,
+    #[serde(default)]
+    drifted: bool,
     #[serde(default)]
     end_line: i64,
     #[serde(default)]
@@ -390,6 +395,7 @@ pub fn parse_comments(json: &str, place: &CommentPlace) -> Result<Vec<ReviewComm
             id: comment.id,
             place: place.clone(),
             lines: line_range(comment.start_line, comment.end_line),
+            outdated_position: comment.drifted || comment.side.as_deref() == Some("old"),
             body: comment.body,
             quote: comment.quote.filter(|quote| !quote.is_empty()),
             author: comment.author,
@@ -462,6 +468,10 @@ fn percent_encode(value: &str, keep: &[u8]) -> String {
         }
     }
     encoded
+}
+
+pub fn round_source_endpoint(file: &str, round: u32) -> String {
+    format!("/api/file?path={}&round={round}", percent_encode(file, b"/"))
 }
 
 /// `/api/file/comments?path=<file>`, with `file` percent-encoded.
@@ -898,6 +908,7 @@ mod tests {
                 id: "c_ead7d5".into(),
                 place: CommentPlace::Deck,
                 lines: Some(LineRange { start: 5, end: 5 }),
+                outdated_position: false,
                 body: "Make it bigger".into(),
                 quote: Some("# Hello".into()),
                 author: "Studio".into(),
@@ -959,6 +970,13 @@ mod tests {
     }
 
     #[test]
+    fn comments_on_deleted_or_drifted_lines_keep_the_thread_but_have_no_current_position() {
+        let json = r#"[{"id":"a","side":"old"},{"id":"b","drifted":true},{"id":"c","side":"new"}]"#;
+        let comments = parse_comments(json, &CommentPlace::Deck).unwrap();
+        assert_eq!(comments.iter().map(|c| c.outdated_position).collect::<Vec<_>>(), [true, true, false]);
+    }
+
+    #[test]
     fn broken_comments_json_is_an_error() {
         for json in ["", "{}", "[{\"body\":\"no id\"}]", "[1]"] {
             assert!(parse_comments(json, &CommentPlace::Deck).is_err(), "{json:?} should be rejected");
@@ -1002,6 +1020,12 @@ mod tests {
     }
 
     // --- comments_endpoint ---
+
+    #[test]
+    fn round_source_endpoint_keeps_the_file_and_round_in_distinct_parameters() {
+        assert_eq!(round_source_endpoint("deck.md", 1), "/api/file?path=deck.md&round=1");
+        assert_eq!(round_source_endpoint("a &b/発表.md", 3), "/api/file?path=a%20%26b/%E7%99%BA%E8%A1%A8.md&round=3");
+    }
 
     #[test]
     fn comments_endpoint_keeps_a_plain_path_readable() {
@@ -1124,7 +1148,7 @@ mod tests {
     // --- session_opener_id ---
 
     fn review_comment(id: &str, body: &str, author: &str) -> ReviewComment {
-        ReviewComment { id: id.into(), place: CommentPlace::Deck, lines: None, body: body.into(), quote: None, author: author.into(), resolved: false, replies: vec![], created_at: None }
+        ReviewComment { id: id.into(), place: CommentPlace::Deck, lines: None, outdated_position: false, body: body.into(), quote: None, author: author.into(), resolved: false, replies: vec![], created_at: None }
     }
 
     #[test]
@@ -1214,6 +1238,7 @@ mod tests {
             id: "c_1".into(),
             place: CommentPlace::Deck,
             lines: Some(LineRange { start: new.start_line, end: new.end_line }),
+            outdated_position: false,
             body: new.body.clone(),
             quote: (!new.quote.is_empty()).then(|| new.quote.clone()),
             author: new.author.clone(),
@@ -1269,6 +1294,7 @@ mod tests {
             id: id.into(),
             place: CommentPlace::Deck,
             lines: Some(LineRange { start: 1, end: 1 }),
+            outdated_position: false,
             body: "b".into(),
             quote: None,
             author: "Peitho Studio".into(),
