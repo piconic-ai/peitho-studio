@@ -17,7 +17,7 @@ import { canvasImageOrder } from '../domain/imageOrder'
 // unit-tested (a real DOM), covered by `e2e/review-comments.e2e.ts`.
 
 import { fractionInRect, pinInSlide, type Point } from '../domain/geometry'
-import { parseSourceSpan, regionForPin, reviewProjection, targetKindOf, type PreviewClick, type PreviewHit, type PreviewPin } from '../domain/reviewComment'
+import { parseSourceSpan, regionForPin, type pinProjections, targetKindOf, type PreviewClick, type PreviewHit, type PreviewPin } from '../domain/reviewComment'
 
 export type { PreviewClick }
 
@@ -140,7 +140,7 @@ export function focusCommentBox(): void {
  * so the spot a pin was put on as a fraction of the slide no longer holds.
  * A pin whose element isn't there (edited away, or not rendered yet) keeps
  * its own `x`/`y`. */
-export function placePreviewPins(pins: readonly PreviewPin[], projection: ReturnType<typeof reviewProjection> | null): PreviewPin[] {
+export function placePreviewPins(pins: readonly PreviewPin[], projections: ReturnType<typeof pinProjections>): PreviewPin[] {
   const root = document.querySelector('[data-preview-host]')?.shadowRoot ?? null
   const slide = root?.querySelector('.peitho-slide') ?? null
   if (root === null || slide === null || pins.every(pin => pin.anchor === null)) return [...pins]
@@ -149,7 +149,8 @@ export function placePreviewPins(pins: readonly PreviewPin[], projection: Return
   return pins.map(pin => {
     const anchor = pin.anchor
     if (anchor === null) return pin
-    const element = regionForPin(regions, anchor, projection)?.box
+    const projection = anchor.location && projections.get(anchor.location.source)
+    const element = regionForPin(regions, anchor, projection ?? null)?.box
     const placed = element === undefined ? null : pinInSlide(anchor, element.getBoundingClientRect(), slideRect)
     return placed === null ? pin : { ...pin, ...placed }
   })

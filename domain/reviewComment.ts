@@ -60,8 +60,8 @@ export interface PinAnchor {
   quote: string
   /** Which identical quote in source order the reviewer clicked. */
   occurrence?: number
-  /** crit's source lines when a reopened review has no saved click position. */
-  lines?: LineRange
+  /** The immutable source and lines identified on reopening the review. */
+  location?: SavedPinLocation
   x: number
   y: number
 }
@@ -719,9 +719,9 @@ export type SentPins = Readonly<Record<string, readonly { slideKey: string; pin:
  * (it was sent before this window opened, or not from Studio): on the
  * top-left corner of the element its Markdown (`quote`) is, else of the
  * slide. */
-export function pinOfQuote(quote: string | null, lines: LineRange | null = null): PinSpot {
+export function pinOfQuote(quote: string | null, location?: SavedPinLocation | null): PinSpot {
   const corner = { x: 0.02, y: 0.06 }
-  return quote === null || quote === '' ? { ...corner, anchor: null } : { ...corner, anchor: { quote, x: 0, y: 0, ...(lines && { lines }) } }
+  return quote === null || quote === '' ? { ...corner, anchor: null } : { ...corner, anchor: { quote, x: 0, y: 0, ...(location && { location }) } }
 }
 
 /** Offsets in the unchanged prefix and suffix identify the same source
@@ -752,55 +752,124 @@ function originalSpan(span: CharSpan, projection: ReviewProjection): CharSpan | 
 
 /** The source-line rank of a heading whose quoted Markdown repeats.
  * Count unrendered Markdown too, so the rank needs no layout to verify. */
+interface HeadingLineRank { ordinal: number; total: number }
+
+function headingLineRank(source: string, range: LineRange, quote: string): HeadingLineRank {
+  const copies = source.split('\n').flatMap((line, index) => line.includes(quote) ? [index + 1] : [])
+  return { ordinal: copies.indexOf(range.start) + 1, total: copies.length }
+}
+
 function headingLineMatch(source: string, range: LineRange, quote: string): string {
   if (range.start !== range.end || !quote) return ''
-  const copies = source.split('\n').flatMap((line, index) => line.includes(quote) ? [index + 1] : [])
-  return copies.length > 1 ? ` (line match ${copies.indexOf(range.start) + 1} of ${copies.length})` : ''
+  const { ordinal, total } = headingLineRank(source, range, quote)
+  return total > 1 ? ` (line match ${ordinal} of ${total})` : ''
 }
 
 type SavedLocation = Pick<ReviewComment, 'lines' | 'quote' | 'anchor' | 'body' | 'author'>
+export interface SavedPinLocation { source: string; lines: LineRange }
 
-function savedLineSpan(source: string, comment: SavedLocation, lines: LineRange, quote: string): CharSpan | null {
+function fullLineSpan(source: string, lines: LineRange): CharSpan | null {
   const all = source.split('\n')
   if (lines.start < 1 || lines.end > all.length || lines.start > lines.end) return null
-  const text = all.slice(lines.start - 1, lines.end).join('\n')
-  if (comment.anchor != null && text !== comment.anchor) return null
-  const hint = comment.author === REVIEW_AUTHOR && /^\[Slide \d+(?: \(key: [A-Za-z0-9_-]+\))?( \(line match \d+ of \d+\)) › heading "/.exec(comment.body)?.[1]
-  if (hint && headingLineMatch(source, lines, quote) !== hint) return null
-  const contents = lines.end < all.length ? text + '\n' : text
-  if (!contents.includes(quote)) return null
   const start = all.slice(0, lines.start - 1).reduce((offset, line) => offset + line.length + 1, 0)
-  return { start, end: start + text.length }
+  return { start, end: start + all.slice(lines.start - 1, lines.end).join('\n').length }
 }
 
-/** crit's saved line numbers can refer to the round snapshot or the file
- * after a save within the round. Bind to one physical span at first read. */
-export function savedPinLines(comment: SavedLocation, projection: ReviewProjection): LineRange | null {
-  const { lines, quote } = comment
+/** A whole line (or group of lines) remains identifiable between two edits
+ * when its exact text occurs once in each source. Padding also matches the
+ * first and last line without treating a substring as a complete line. */
+function uniqueFullLines(source: string, text: string): number | null {
+  const padded = '\n' + source + '\n'
+  const needle = '\n' + text + '\n'
+  const at = padded.indexOf(needle)
+  return at < 0 || padded.indexOf(needle, at + 1) >= 0 ? null : at
+}
+
+/** Map complete lines from the live side back to the original side. */
+function originalLineStart(span: CharSpan, projection: ReviewProjection): number | null {
+  const { live, original } = projection
+  const mapped = originalSpan(span, projection)
+  if (mapped && (mapped.start === 0 || original[mapped.start - 1] === '\n') && (mapped.end === original.length || original[mapped.end] === '\n')) return mapped.start
+  const text = live.slice(span.start, span.end)
+  return uniqueFullLines(live, text) === span.start ? uniqueFullLines(original, text) : null
+}
+
+interface PinCandidate {
+  location: SavedPinLocation
+  span: CharSpan
+  /** null when the quote count changed or no rank was recorded. */
+  rankMatches: boolean | null
+  anchorMatches: boolean
+}
+
+function savedCandidate(source: string, lines: LineRange, quote: string, anchor: string | null | undefined, hint: HeadingLineRank | null): PinCandidate | null {
+  const span = fullLineSpan(source, lines)
+  if (!span || !source.slice(span.start, span.end + 1).includes(quote)) return null
+  const rank = hint && headingLineRank(source, lines, quote)
+  return {
+    location: { source, lines }, span,
+    anchorMatches: anchor == null || source.slice(span.start, span.end) === anchor,
+    rankMatches: hint && rank && rank.total === hint.total ? rank.ordinal === hint.ordinal : null,
+  }
+}
+
+function savedHeadingRank(comment: SavedLocation): HeadingLineRank | null {
+  if (comment.author !== REVIEW_AUTHOR) return null
+  const match = /^\[Slide \d+(?: \(key: [A-Za-z0-9_-]+\))? \(line match (\d+) of (\d+)\) › heading "/.exec(comment.body)
+  return match && { ordinal: Number(match[1]), total: Number(match[2]) }
+}
+
+// The full creation line selects one candidate. A comparable rank pointing
+// positively at the other source can reveal a stale anchor from crit's watcher.
+function onlyCreationLine(candidate: PinCandidate | null, other: PinCandidate | null, hasAnchor: boolean): SavedPinLocation | null {
+  if (!hasAnchor || !candidate?.anchorMatches) return null
+  return candidate.rankMatches === false && other?.rankMatches === true ? null : candidate.location
+}
+
+/** A saved line may be numbered in the round snapshot or the file saved
+ * mid-round. Bind it once in the source that proves its identity. */
+export function savedPinLocation(comment: SavedLocation, projection: ReviewProjection): SavedPinLocation | null {
+  const { lines, quote, anchor } = comment
   if (!lines || !quote) return null
-  const round = savedLineSpan(projection.original, comment, lines, quote)
-  if (projection.original === projection.live) return round && lines
-  const disk = savedLineSpan(projection.live, comment, lines, quote)
-  if (!comment.anchor && (!round || !disk)) return null
-  if (!disk) return round && lines
-  const mapped = originalSpan(disk, projection)
-  if (!mapped || (round && round.start !== mapped.start)) return null
-  return lineRangeOf(projection.original, mapped)
+  const hint = savedHeadingRank(comment)
+  const round = savedCandidate(projection.original, lines, quote, anchor, hint)
+  if (projection.original === projection.live) return round?.anchorMatches && round.rankMatches !== false ? round.location : null
+  const disk = savedCandidate(projection.live, lines, quote, anchor, hint)
+  if (!round?.anchorMatches) return onlyCreationLine(disk, round, !!anchor)
+  if (!disk?.anchorMatches) return onlyCreationLine(round, disk, !!anchor)
+  if (originalLineStart(disk.span, projection) === round.span.start) return disk.location
+  if (disk.rankMatches === true && round.rankMatches === false) return disk.location
+  if (round.rankMatches === true && disk.rankMatches === false) return round.location
+  return null
 }
 
-/** Match crit's lines in their round snapshot. A live annotation must
- * project to the same quote in that snapshot before it can host the pin. */
+/** Build one projection per source version for the rendered preview,
+ * shared by its pins across subsequent canvas reflows. */
+export function pinProjections(pins: readonly PreviewPin[], live: string): ReadonlyMap<string, ReviewProjection> {
+  const projections = new Map<string, ReviewProjection>()
+  for (const pin of pins) {
+    const location = pin.anchor?.location
+    if (location && !projections.has(location.source)) projections.set(location.source, reviewProjection(location.source, live))
+  }
+  return projections
+}
+
+/** Only one actual annotation on the verified lines can host the pin. */
 export function regionForPin<T extends { quote?: string; byteSpan: CharSpan | null }>(regions: readonly T[], anchor: PinAnchor, projection: ReviewProjection | null): T | undefined {
   const matches = regions.filter(region => region.quote === anchor.quote)
-  const lines = anchor.lines
-  if (!lines) return matches[anchor.occurrence ?? 0]
-  if (!projection) return undefined
+  const location = anchor.location
+  if (!location) return matches[anchor.occurrence ?? 0]
+  if (!projection || projection.original !== location.source) return undefined
+  const span = fullLineSpan(location.source, location.lines)
+  const at = span && originalLineStart(span, { ...projection, original: projection.live, live: location.source })
+  if (at === null) return undefined
+  const start = newlinesBefore(projection.live, at) + 1
+  const end = start + location.lines.end - location.lines.start
   const onLines = matches.filter(region => {
     const live = region.byteSpan && annotatedSpan(projection.live, region.byteSpan, anchor.quote)
-    const original = live && originalSpan(live, projection)
-    if (!original) return false
-    const actual = lineRangeOf(projection.original, original)
-    return actual.start === lines.start && actual.end === lines.end
+    if (!live) return false
+    const actual = lineRangeOf(projection.live, live)
+    return actual.start === start && actual.end === end
   })
   return onLines.length === 1 ? onLines[0] : undefined
 }
@@ -817,7 +886,7 @@ export function previewPinsOf(
   pending: readonly PendingComment[],
   box: CommentBox,
   slideKeyOf: (comment: ReviewComment) => string | null = () => null,
-  savedLines?: ReadonlyMap<string, LineRange | null>,
+  locations?: ReadonlyMap<string, SavedPinLocation | null>,
 ): PreviewPin[] {
   if (slideKey === null) return []
   const pins: Omit<PreviewPin, 'number'>[] = []
@@ -826,7 +895,7 @@ export function previewPinsOf(
     const nth = taken.get(comment.body) ?? 0
     taken.set(comment.body, nth + 1)
     if (comment.resolved) continue
-    const pin = sentCommentPin(slideKey, comment, sentPins, nth, slideKeyOf, savedLines)
+    const pin = sentCommentPin(slideKey, comment, sentPins, nth, slideKeyOf, locations)
     if (pin !== null) pins.push({ id: `sent:${comment.id}`, ...pin, sent: true })
   }
   for (const comment of pending) {
@@ -842,14 +911,14 @@ function sentCommentPin(
   sentPins: SentPins,
   nth: number,
   slideKeyOf: (comment: ReviewComment) => string | null,
-  savedLines?: ReadonlyMap<string, LineRange | null>,
+  locations?: ReadonlyMap<string, SavedPinLocation | null>,
 ): PinSpot | null {
   const sent = Object.hasOwn(sentPins, comment.body) ? sentPins[comment.body][nth] : undefined
   if (sent?.pin != null) return sent.slideKey === slideKey ? sent.pin : null
   if (slideKeyOf(comment) !== slideKey) return null
-  const lines = savedLines && comment.lines ? savedLines.get(comment.id) : comment.lines
-  const unknownPosition = comment.outdatedPosition || (comment.lines && !lines)
-  return pinOfQuote(unknownPosition ? null : comment.quote, lines)
+  const location = locations?.get(comment.id)
+  const unknownPosition = comment.outdatedPosition || (comment.lines && !location)
+  return pinOfQuote(unknownPosition ? null : comment.quote, location)
 }
 
 /** Which of `slides` (each with its span in `source`) line `line` of

@@ -16,12 +16,12 @@ import { elementActionFor } from '../domain/elementAction'
 import { previewElementPlacement } from '../dom/elementPlacement'
 import { editorTextChange } from '../domain/editorText'
 import { clearedSlideText, textEditFor, textEditInsertion, slotTextInsertion, isMissingBodySlot, looseBodyEdit, removeImageSlot, type SlideEditTarget, type SlideEditSession } from '../domain/slideEdit'
-import type { LineRange, ReviewComment } from '../domain/critReview'
+import type { ReviewComment } from '../domain/critReview'
 import { createTauriCritIpc, type ReviewSession } from '../ipc/critIpc'
 import {
   REVIEW_AUTHOR, REVIEW_POLL_MS, commentCountsBySlide, commentKeyOf, commentTargetOf, layoutClickTarget, layoutTargetLabel, layoutTargetOfComment, lineSelectionOf, newLayoutComment, newReviewComment, pollsForAgent,
-  previewPinsOf, reviewProjection, reviewStatusText, savedPinLines, slideIndexOfComment, slideSpans, targetLabel, editorLinesTarget, targetLines,
-  type CommentTarget, type LayoutCommentTarget, type PreviewPin,
+  pinProjections, previewPinsOf, reviewProjection, reviewStatusText, savedPinLocation, slideIndexOfComment, slideSpans, targetLabel, editorLinesTarget, targetLines,
+  type CommentTarget, type LayoutCommentTarget, type PreviewPin, type SavedPinLocation,
 } from '../domain/reviewComment'
 import { agentConnectCommand, agentConnectPrompt, agentGoneQuiet, connectTargetOf, showsConnectGuide } from '../domain/agentConnect'
 import { type BuildErrorReportEvent, buildErrorComment, buildErrorIdentity, decideBuildErrorReport, diskBuildOf } from '../domain/buildErrorReport'
@@ -1667,13 +1667,13 @@ export function Studio() {
   }
 
   let reviewGeneration = 0
-  type ReviewedRound = { source: string; pins: Map<string, LineRange | null> }
+  type ReviewedRound = { source: string; pins: Map<string, SavedPinLocation | null> }
   const [reviewedRound, setReviewedRound] = createSignal<ReviewedRound | null>(null)
   let roundSnapshot: { key: string; result: Promise<ReviewedRound | null> } | null = null
   function readRoundSnapshot(session: ReviewSession): Promise<ReviewedRound | null> {
     const key = JSON.stringify([deck.deckPath(), session.id, session.port, session.file, session.reviewRound])
     if (roundSnapshot?.key !== key) {
-      const result = critIpc.roundSource(session).then(source => source == null ? null : { source, pins: new Map<string, LineRange | null>() }).catch(() => {
+      const result = critIpc.roundSource(session).then(source => source == null ? null : { source, pins: new Map<string, SavedPinLocation | null>() }).catch(() => {
         if (roundSnapshot?.result === result) roundSnapshot = null
         return null
       })
@@ -1686,7 +1686,7 @@ export function Studio() {
     const unbound = comments.filter(comment => comment.place.kind === 'deck' && comment.lines && comment.quote && !round.pins.has(comment.id))
     if (unbound.length === 0) return
     const projection = reviewProjection(round.source, disk)
-    for (const comment of unbound) round.pins.set(comment.id, savedPinLines(comment, projection))
+    for (const comment of unbound) round.pins.set(comment.id, savedPinLocation(comment, projection))
   }
   // Reads the session and its comments back from crit. Quiet on failure —
   // without crit (a dev build that never ran `crit:fetch`) there is simply
@@ -2291,8 +2291,7 @@ export function Studio() {
   const [placedPins, setPlacedPins] = createSignal<PreviewPin[]>([])
   createEffect(() => {
     const pins = previewPins()
-    const round = reviewedRound()
-    const projection = round === null ? null : reviewProjection(round.source, render.renderedSource())
+    const projections = pinProjections(pins, render.renderedSource())
     const key = selectedSlideKey()
     if (key !== null) render.previewFragmentOf(key)
     previewCanvasWidth()
@@ -2301,8 +2300,8 @@ export function Studio() {
     let stopWatching = () => {}
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
-        setPlacedPins(placePreviewPins(pins, projection))
-        if (pins.some(pin => pin.anchor !== null)) stopWatching = watchPreviewLayout(() => setPlacedPins(placePreviewPins(pins, projection)))
+        setPlacedPins(placePreviewPins(pins, projections))
+        if (pins.some(pin => pin.anchor !== null)) stopWatching = watchPreviewLayout(() => setPlacedPins(placePreviewPins(pins, projections)))
       })
     })
     return () => {
