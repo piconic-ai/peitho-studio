@@ -221,3 +221,24 @@ test('Escape selects the same duplicate for keyboard editing and deletion', asyn
   await expect.poll(() => deck.source.split('## ' + DUPLICATE)).toHaveLength(2)
   expect(deck.source).toContain(`# Plain 東京\n\n## ${DUPLICATE}`)
 })
+
+test('a temporarily stale marker keeps its heading selected when an edit cannot open', async ({ page, deck }) => {
+  await page.locator('[data-slide-row="0"]').click()
+  await page.locator(`${PREVIEW} .slot-title > em`).last().click()
+  const field = page.locator(`${PREVIEW} [data-studio-edit]`)
+  await field.press('Escape')
+  const aside = page.locator(`${PREVIEW} aside`)
+  const slot = aside.locator('.slot-aside')
+  await slot.evaluate(element => {
+    const marker = Array.from(element.childNodes).find(node => node instanceof Comment && node.data.includes('Its neighbour'))
+    if (!(marker instanceof Comment)) throw new Error('Expected the second heading marker')
+    marker.data = marker.data.replace('Its neighbour', 'Stale source')
+  })
+
+  await clickText(page, aside, 'Its neighbour')
+  await expect(field).toHaveCount(0)
+  await expect(slot).toBeFocused()
+  await expect(slot).toHaveAttribute('data-studio-selected', 'contents')
+  expect(await page.evaluate(() => document.getSelection()?.toString())).toBe('Its neighbour')
+  expect(deck.source).toBe(SOURCE)
+})

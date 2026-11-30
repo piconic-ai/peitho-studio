@@ -339,7 +339,7 @@ export function watchSlideEditing(host: HTMLElement, callbacks: SlideEditingCall
     const quote = element.getAttribute('data-peitho-md')
     return byteSpan && quote !== null ? { kind: 'text', slot: element.closest<HTMLElement>('[data-studio-text]')?.dataset.studioText, byteSpan, quote, text: element.textContent ?? '', heading: Boolean(element.closest('h1,h2,h3,h4,h5,h6')) } : null
   }
-  function focusCancelledText(fragment?: InlineEditFragment): void {
+  function focusTextSelection(fragment?: InlineEditFragment): void {
     selectedFragment = fragment && currentInlineFragment(fragment)
     if (selectedFragment) {
       selectedText = selectedFragment.slot
@@ -392,7 +392,13 @@ export function watchSlideEditing(host: HTMLElement, callbacks: SlideEditingCall
     let element = context.element
     selectedText = element; element.tabIndex = 0; markEmpty()
     const session = state.callbacks.edit(editTarget)
-    if (!session) return
+    if (!session) {
+      if (destination.fragment) {
+        event.preventDefault()
+        focusTextSelection(destination.fragment)
+      }
+      return
+    }
     const fragmentEditor = openFragmentEditor(destination.fragment)
     if (fragmentEditor) {
       element = fragmentEditor.field
@@ -548,7 +554,7 @@ export function watchSlideEditing(host: HTMLElement, callbacks: SlideEditingCall
       e.stopPropagation()
       if (e.isComposing || composing) return
       if (list && handleListKey(e, list)) return
-      if (e.key === 'Escape') { e.preventDefault(); if (session.cancel()) { close(); focusCancelledText(destination.fragment) } }
+      if (e.key === 'Escape') { e.preventDefault(); if (session.cancel()) { close(); focusTextSelection(destination.fragment) } }
       if (e.key === 'Enter' && (editTarget?.kind === 'text' && editTarget.heading || e.metaKey || e.ctrlKey)) {
         e.preventDefault(); if (commit?.()) close()
       }
