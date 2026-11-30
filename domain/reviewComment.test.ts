@@ -311,7 +311,7 @@ describe('newReviewComment', () => {
   test('spec: Given a comment on a heading, When it is sent, Then crit gets the heading\'s line, its Markdown and the labelled comment', () => {
     const comment = newReviewComment(pending({ kind: 'heading', text: 'Hello', quote: 'Hello', offsetInSlide: 2 }), source, firstSlide, 1)
     expect(comment).toEqual({
-      startLine: 5, endLine: 5, body: '[Slide 1 › heading "Hello"] Make it bigger', quote: 'Hello', author: 'Peitho Studio',
+      startLine: 5, endLine: 5, body: '[Slide 1 (heading-v1 2320:) › heading "Hello"] Make it bigger', quote: 'Hello', author: 'Peitho Studio',
     })
   })
 
@@ -323,7 +323,7 @@ describe('newReviewComment', () => {
   test('spec: Given a slide that sets its key, When a comment on it is sent, Then its label names the key', () => {
     const text = '<!-- {"key":"hello"} -->\n# Hello\n'
     const comment = newReviewComment(pending({ kind: 'heading', text: 'Hello', quote: 'Hello', offsetInSlide: 2 }), text, { start: 0, end: text.length }, 3)
-    expect(comment).toMatchObject({ startLine: 2, endLine: 2, body: '[Slide 3 (key: hello) › heading "Hello"] Make it bigger' })
+    expect(comment).toMatchObject({ startLine: 2, endLine: 2, body: '[Slide 3 (key: hello) (heading-v1 2320:) › heading "Hello"] Make it bigger' })
   })
 
   test('adversarial: Given the commented Markdown was edited away, When it is sent, Then it falls back to its slide', () => {
@@ -594,6 +594,39 @@ describe('savedPinLocation', () => {
     expect(savedPinLocation({ ...comment, anchor: '# 同じ' }, projection)).toEqual({ source: inserted + before, lines: second })
     expect(savedPinLocation({ ...comment, anchor: '## 同じ' }, projection)).toEqual({ source: before, lines: second })
     expect(savedPinLocation({ ...comment, anchor: '### 同じ' }, projection)).toBeNull()
+  })
+
+  test('Given a stale crit anchor and a third mention after sending, Then neither new nor rank-only records jump to the wrong heading', () => {
+    const round = 'Intro\n## 同じ\n'
+    const created = 'Intro\n# 同じ\n## 同じ\n'
+    const disk = created.replace('Intro', 'Intro: 同じ')
+    const target: CommentTarget = { kind: 'heading', text: quote, quote, offsetInSlide: created.indexOf(quote) }
+    const sent = newReviewComment({ id: 'p', slideKey: 's', target, pin: null, body: 'Review', createdAt: '' }, created, { start: 0, end: created.length }, 1)
+    const lines = { start: 2, end: 2 }
+    expect(sent).toMatchObject({ startLine: 2, endLine: 2, quote, body: '[Slide 1 (heading-v1 2320:) › heading "同じ"] Review' })
+    const projection = reviewProjection(round, disk)
+    const old = { ...sent, body: '[Slide 1 (line match 1 of 2) › heading "同じ"] Review' }
+    for (const version of [sent, old]) {
+      expect(savedPinLocation({ ...version, lines, anchor: '## 同じ' }, projection)).toBeNull()
+    }
+    expect(savedPinLocation({ ...sent, lines, anchor: '# 同じ' }, projection)).toEqual({ source: disk, lines })
+    // With no independent witness, even a correct anchor is indistinguishable from a stale one here.
+    expect(savedPinLocation({ ...old, lines, anchor: '# 同じ' }, projection)).toBeNull()
+    expect(savedPinLocation({ ...old, lines, anchor: '# 同じ' }, reviewProjection('Intro\n# Original\n', disk))).toEqual({ source: disk, lines })
+  })
+
+  test('Given heading syntax surrounds a Unicode quote, Then its complete line is checked byte for byte even without a rank', () => {
+    const source = 'Intro\n ## 見出し ] ()  ##  \r\n'
+    const quote = '見出し ] ()'
+    const target: CommentTarget = { kind: 'heading', text: quote, quote, offsetInSlide: source.indexOf(quote) }
+    const sent = newReviewComment({ id: 'p', slideKey: 's', target, pin: null, body: 'Review', createdAt: '' }, source, { start: 0, end: source.length }, 1)
+    const lines = { start: 2, end: 2 }
+    const projection = reviewProjection('', source)
+    expect(sent).toMatchObject({ quote, startLine: 2, endLine: 2 })
+    const anchor = source.split('\n')[1]
+    expect(savedPinLocation({ ...sent, lines, anchor }, projection)).toEqual({ source, lines })
+    expect(savedPinLocation({ ...sent, lines, anchor: anchor.trim() }, projection)).toBeNull()
+    expect(savedPinLocation({ ...sent, lines, anchor: null }, projection)).toEqual({ source, lines })
   })
 
   test('Given a comment on a renamed heading exists only in the saved file, Then its source survives a later draft and reflow', () => {

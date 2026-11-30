@@ -548,7 +548,7 @@ export function trimSpan(source: string, span: CharSpan): CharSpan {
 export function newReviewComment(pending: PendingComment, source: string, slideSpan: CharSpan | null, slideNumber: number): NewReviewComment {
   const found = pending.target.kind === 'slide' ? null : relocateTarget(source, slideSpan, pending.target)
   const lines = lineRangeOf(source, found ?? (slideSpan && trimSpan(source, slideSpan)) ?? { start: 0, end: 0 })
-  const match = found && pending.target.kind === 'heading' ? headingLineMatch(source, lines, pending.target.quote) : ''
+  const match = found && pending.target.kind === 'heading' ? headingSourceLabel(source, lines, found) : ''
   const label = targetLabel(slideNumber, pending.target, explicitSlideKey(source, slideSpan, pending.slideKey), found === null ? null : lines, match)
   return {
     startLine: lines.start,
@@ -750,19 +750,32 @@ function originalSpan(span: CharSpan, projection: ReviewProjection): CharSpan | 
   return shift !== 0 && ((inPrefix && inSuffix) || originalOverlap) ? null : mapped
 }
 
-/** The source-line rank of a heading whose quoted Markdown repeats.
- * Count unrendered Markdown too, so the rank needs no layout to verify. */
+/** v1 ranks identical complete lines. Older labels ranked every line
+ * containing the quote. Both formats include unrendered Markdown. */
 interface HeadingLineRank { ordinal: number; total: number }
 
-function headingLineRank(source: string, range: LineRange, quote: string): HeadingLineRank {
-  const copies = source.split('\n').flatMap((line, index) => line.includes(quote) ? [index + 1] : [])
+function headingLineRank(source: string, range: LineRange, text: string, match: 'line' | 'quote'): HeadingLineRank {
+  const matches = (line: string) => match === 'line' ? line === text : line.includes(text)
+  const copies = source.split('\n').flatMap((line, index) => matches(line) ? [index + 1] : [])
   return { ordinal: copies.indexOf(range.start) + 1, total: copies.length }
 }
 
-function headingLineMatch(source: string, range: LineRange, quote: string): string {
-  if (range.start !== range.end || !quote) return ''
-  const { ordinal, total } = headingLineRank(source, range, quote)
-  return total > 1 ? ` (line match ${ordinal} of ${total})` : ''
+function utf8Hex(text: string): string {
+  return Array.from(new TextEncoder().encode(text), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/** v1 stores the exact syntax surrounding the quote, in UTF-8 hex. The
+ * quote is already carried by crit. Together they identify the full lines
+ * Studio sent, independently of when crit's file watcher reads them. */
+function headingSourceLabel(source: string, lines: LineRange, found: CharSpan): string {
+  const span = fullLineSpan(source, lines)
+  if (!span) return ''
+  const prefix = utf8Hex(source.slice(span.start, found.start))
+  const suffix = utf8Hex(source.slice(found.end, span.end))
+  const witness = ` (heading-v1 ${prefix}:${suffix})`
+  if (lines.start !== lines.end) return witness
+  const { ordinal, total } = headingLineRank(source, lines, source.slice(span.start, span.end), 'line')
+  return total > 1 ? witness + ` (line match ${ordinal} of ${total})` : witness
 }
 
 type SavedLocation = Pick<ReviewComment, 'lines' | 'quote' | 'anchor' | 'body' | 'author'>
@@ -802,30 +815,59 @@ interface PinCandidate {
   anchorMatches: boolean
 }
 
-function savedCandidate(source: string, lines: LineRange, quote: string, anchor: string | null | undefined, hint: HeadingLineRank | null): PinCandidate | null {
+interface HeadingIdentity {
+  /** Hex of the complete creation lines, reconstructed from syntax and quote. */
+  lineHex: string | null
+  rank: HeadingLineRank | null
+}
+
+function headingIdentity(comment: SavedLocation, quote: string): HeadingIdentity {
+  const match = comment.author === REVIEW_AUTHOR
+    ? /^\[Slide \d+(?: \(key: [A-Za-z0-9_-]+\))?(?: \(heading-v1 ([0-9a-f]*):([0-9a-f]*)\))?(?: \(line match (\d+) of (\d+)\))? › heading "/.exec(comment.body)
+    : null
+  return {
+    lineHex: match?.[1] === undefined ? null : match[1] + utf8Hex(quote.replace(/\n$/, '')) + match[2],
+    rank: match?.[3] === undefined ? null : { ordinal: Number(match[3]), total: Number(match[4]) },
+  }
+}
+
+function savedCandidate(source: string, lines: LineRange, quote: string, anchor: string | null | undefined, identity: HeadingIdentity): PinCandidate | null {
   const span = fullLineSpan(source, lines)
   if (!span || !source.slice(span.start, span.end + 1).includes(quote)) return null
-  const rank = hint && headingLineRank(source, lines, quote)
+  const text = source.slice(span.start, span.end)
+  const hint = identity.rank
+  const exact = identity.lineHex !== null
+  const rank = hint && headingLineRank(source, lines, exact ? text : quote, exact ? 'line' : 'quote')
   return {
     location: { source, lines }, span,
-    anchorMatches: anchor == null || source.slice(span.start, span.end) === anchor,
+    anchorMatches: identity.lineHex === null ? anchor == null || text === anchor : utf8Hex(text) === identity.lineHex,
     rankMatches: hint && rank && rank.total === hint.total ? rank.ordinal === hint.ordinal : null,
   }
 }
 
-function savedHeadingRank(comment: SavedLocation): HeadingLineRank | null {
-  if (comment.author !== REVIEW_AUTHOR) return null
-  const match = /^\[Slide \d+(?: \(key: [A-Za-z0-9_-]+\))? \(line match (\d+) of (\d+)\) › heading "/.exec(comment.body)
-  return match && { ordinal: Number(match[1]), total: Number(match[2]) }
+/** A v1 rank records multiple identical full lines at creation. Once that
+ * count changes, the remaining copy may be a different heading. */
+function rankSupports(candidate: PinCandidate, identity: HeadingIdentity): boolean {
+  return identity.lineHex !== null && identity.rank !== null ? candidate.rankMatches === true : candidate.rankMatches !== false
 }
 
-// A changed total supplies no rank evidence. A rank within the same
-// total that explicitly points elsewhere contradicts this candidate.
-function onlyCreationLine(candidate: PinCandidate | null, alternate: PinCandidate | null, hasAnchor: boolean): SavedPinLocation | null {
-  if (!hasAnchor || !candidate?.anchorMatches || candidate.rankMatches === false) return null
-  // A positive rank at a different full line is an independent claim
-  // about the clicked heading, even if crit's watcher captured this line.
+function onlyCreationLine(candidate: PinCandidate | null, alternate: PinCandidate | null, anchor: string | null | undefined, identity: HeadingIdentity): SavedPinLocation | null {
+  if (!candidate?.anchorMatches || !rankSupports(candidate, identity)) return null
+  if (identity.lineHex !== null) return candidate.location
+  if (!anchor) return null
+  // Before v1, a rank could identify the click, but the full line came
+  // solely from crit's watcher. Both ranks may be lost to later edits.
+  if (identity.rank && alternate && candidate.rankMatches !== true && alternate.rankMatches !== false) return null
   return alternate?.rankMatches === true ? null : candidate.location
+}
+
+function matchingCreationLines(round: PinCandidate, disk: PinCandidate, projection: ReviewProjection, identity: HeadingIdentity): SavedPinLocation | null {
+  if (disk.rankMatches === true && round.rankMatches === false) return disk.location
+  if (round.rankMatches === true && disk.rankMatches === false) return round.location
+  if (round.rankMatches === false || disk.rankMatches === false) return null
+  if (originalLineStart(disk.span, projection) !== round.span.start) return null
+  if (rankSupports(disk, identity)) return disk.location
+  return rankSupports(round, identity) ? round.location : null
 }
 
 /** A saved line may be numbered in the round snapshot or the file saved
@@ -833,16 +875,14 @@ function onlyCreationLine(candidate: PinCandidate | null, alternate: PinCandidat
 export function savedPinLocation(comment: SavedLocation, projection: ReviewProjection): SavedPinLocation | null {
   const { lines, quote, anchor } = comment
   if (!lines || !quote) return null
-  const hint = savedHeadingRank(comment)
-  const round = savedCandidate(projection.original, lines, quote, anchor, hint)
-  if (projection.original === projection.live) return round?.anchorMatches && round.rankMatches !== false ? round.location : null
-  const disk = savedCandidate(projection.live, lines, quote, anchor, hint)
-  if (!round?.anchorMatches) return onlyCreationLine(disk, round, !!anchor)
-  if (!disk?.anchorMatches) return onlyCreationLine(round, disk, !!anchor)
-  if (disk.rankMatches === true && round.rankMatches === false) return disk.location
-  if (round.rankMatches === true && disk.rankMatches === false) return round.location
-  if (round.rankMatches === false || disk.rankMatches === false) return null
-  return originalLineStart(disk.span, projection) === round.span.start ? disk.location : null
+  const identity = headingIdentity(comment, quote)
+  if (identity.lineHex !== null && anchor != null && utf8Hex(anchor) !== identity.lineHex) return null
+  const round = savedCandidate(projection.original, lines, quote, anchor, identity)
+  if (projection.original === projection.live) return round?.anchorMatches && rankSupports(round, identity) ? round.location : null
+  const disk = savedCandidate(projection.live, lines, quote, anchor, identity)
+  if (!round?.anchorMatches) return onlyCreationLine(disk, round, anchor, identity)
+  if (!disk?.anchorMatches) return onlyCreationLine(round, disk, anchor, identity)
+  return matchingCreationLines(round, disk, projection, identity)
 }
 
 /** Build one projection per source version for the rendered preview,

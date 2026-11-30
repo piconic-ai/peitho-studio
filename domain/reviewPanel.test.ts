@@ -22,6 +22,7 @@ describe('splitCommentLabel', () => {
 
   test('spec: Given a label that names its slide\'s key, Then the target leaves the key out', () => {
     expect(splitCommentLabel('[Slide 4 (key: new-slide-4) › heading "Hi"] Bigger')).toEqual({ target: 'Slide 4 › heading "Hi"', text: 'Bigger' })
+    expect(splitCommentLabel('[Slide 4 (key: intro) (heading-v1 2320:0d) (line match 1 of 2) › heading "Hi"] Bigger')).toEqual({ target: 'Slide 4 › heading "Hi"', text: 'Bigger' })
     expect(splitCommentLabel('[Slide 4 (key: intro) (line match 1 of 2) › heading "Hi"] Bigger')).toEqual({ target: 'Slide 4 › heading "Hi"', text: 'Bigger' })
     expect(splitCommentLabel('[Slide 4 (key: intro)] Bigger')).toEqual({ target: 'Slide 4', text: 'Bigger' })
   })
