@@ -1,2 +1,3 @@
-# wrangler's local state (`bun run preview` / `bun run deploy`)
+# Local state and Build Output (`bun run preview` / `bun run deploy`)
+.cloudflare/
 .wrangler/
