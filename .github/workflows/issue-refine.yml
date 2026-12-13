@@ -60,6 +60,7 @@ jobs:
     outputs:
       run: ${{ steps.decide.outputs.run }}
       issue: ${{ steps.decide.outputs.issue }}
+      maintainers: ${{ steps.decide.outputs.maintainers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,6 +99,7 @@ jobs:
         with:
           prompt: |
             Follow .github/pullfrog/refine-issue.md for issue #${{ needs.decide.outputs.issue }} of ${{ github.repository }}.
+            Maintainers who have commented on it (write access, checked by the workflow): ${{ needs.decide.outputs.maintainers || 'none' }}.
           model: openai/gpt-6.1-sol
           push: disabled
           timeout: 20m
