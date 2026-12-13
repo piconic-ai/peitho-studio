@@ -57,8 +57,8 @@ An issue is in one of three states:
 `.github/workflows/issue-refine.yml` refines:
 
 - **When**: an issue is opened, reopened or has its body edited; the issue
-  author or someone with write access replies while the issue carries
-  `needs-refinement` (answering questions); someone with write access
+  author or someone with write access replies while the plan comment holds
+  questions; someone with write access
   comments `/refine`; or a manual run names an issue
   (`gh workflow run issue-refine.yml -f issue=N`). Anyone's issue qualifies.
   A newer event cancels a run still in progress for the same issue.
@@ -67,15 +67,23 @@ An issue is in one of three states:
   rest on a guess a person must make (a design choice, an ambiguous intent,
   reproduction facts the code cannot reveal), and mentions the issue author.
 - **Applying**: the post job keeps one plan comment per issue, starting with
-  `<!-- issue-refinement-plan -->`, and updates it on later runs. It sets Type
-  and Priority when the field is empty or still holds what the AI set last
-  time (recorded in the plan comment); a value a person set or changed is
-  never overwritten. Then it syncs the label.
+  `<!-- issue-refinement-plan -->`, and updates it on later runs (a run older
+  than the one that wrote the comment leaves it alone). A hidden line in it
+  records the status and which Type and Priority the AI owns. It sets a field
+  when the field is empty or still holds the AI's last value, so a value a
+  person changed is never overwritten. It cannot tell a person re-selecting
+  the AI's own value apart from no change, and if the plan comment is
+  deleted, the AI treats the current values as a person's and stops updating
+  them. Then it syncs the label.
 - **Safety**: the drafting job's `GITHUB_TOKEN` can only read, and it is
   passed to Pullfrog as `GH_TOKEN`, so the action uses it for git and its
-  GitHub tools instead of minting its own write-capable token; GitHub rejects
-  any write the agent attempts. Its output is validated against the schema
-  and refused if it contains this job's token or a credential-shaped string.
+  GitHub tools instead of minting its own write-capable token. Nothing else
+  runs in that job after the agent: its shell sandbox leaves the workspace
+  and tool caches writable, so a later step there could run planted code
+  while the job's OIDC token is available. A separate job on a fresh runner
+  reads the agent's output from the drafting job's log, validates it against
+  the schema, refuses it if it contains a token or a credential-shaped
+  string, defuses @mentions in it, and only then writes.
 
 `.github/workflows/issue-refinement.yml` checks:
 
