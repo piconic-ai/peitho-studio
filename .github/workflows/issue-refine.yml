@@ -1,7 +1,10 @@
 # `/refine` on an issue: Pullfrog drafts a refined plan and this workflow posts
-# it as a comment (docs/issue-refinement.md). The agent is read-only
-# (`push: disabled`, structured output) and never edits the issue, its labels,
-# Type or Priority; a human adopts the draft.
+# it as a comment (docs/issue-refinement.md). The draft job's GITHUB_TOKEN can
+# only read issues, the agent cannot push (`push: disabled`), and it returns
+# the draft as structured output; a separate job posts it. Pullfrog's own
+# GitHub access goes through its permission layer, so "do not edit the issue"
+# also rests on the instructions in .github/pullfrog/refine-issue.md. A human
+# adopts the draft.
 #
 # Only someone with write access can start it: the issue text is untrusted
 # input on this public repository. `author_association` is not used for that
@@ -19,18 +22,20 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: issue-refine-${{ github.event.issue.number }}
-
 jobs:
-  refine:
+  draft:
     if: ${{ !github.event.issue.pull_request && startsWith(github.event.comment.body, '/refine') }}
+    # Job-level, so ordinary comments (which skip this job) never cancel a queued /refine.
+    concurrency:
+      group: issue-refine-${{ github.event.issue.number }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       id-token: write
       contents: read
-      issues: write
+      issues: read
+    outputs:
+      result: ${{ steps.agent.outputs.result }}
     steps:
       - name: Require write access
         run: |
@@ -61,14 +66,25 @@ jobs:
           output_schema: >-
             {"type":"object","required":["comment"],"additionalProperties":false,
             "properties":{"comment":{"type":"string","minLength":1}}}
+
+  post:
+    needs: draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
       - name: Post the draft
         run: |
           draft="$RUNNER_TEMP/refine-draft.md"
-          if ! jq -er '.comment' <<<"$RESULT" > "$draft" 2>/dev/null; then
-            printf '%s\n' "$RESULT" > "$draft"
+          # A fixed first line keeps the draft from ever starting with the
+          # issue-refinement sync comment's marker.
+          printf '%s\n' '<!-- issue-refine-draft -->' > "$draft"
+          if ! jq -er '.comment' <<<"$RESULT" >> "$draft" 2>/dev/null; then
+            printf '%s\n' "$RESULT" >> "$draft"
           fi
           gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$draft"
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
-          RESULT: ${{ steps.agent.outputs.result }}
+          RESULT: ${{ needs.draft.outputs.result }}

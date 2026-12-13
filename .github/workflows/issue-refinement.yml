@@ -4,10 +4,15 @@
 #   `needs-refinement` label and keeps one bot comment listing what is missing.
 #   No LLM runs here: anyone can open an issue on this public repository, so
 #   only plain parsing touches that input. Changing an issue's Priority field
-#   raises no `issues` event, hence the sweep.
+#   raises no `issues` event, hence the sweep. Runs are grouped per issue, not
+#   serialized: a queued run in a shared group would be replaced by the next
+#   one. If a sweep and an issue event race and both post the comment, the
+#   next sync of that issue deletes the extra one.
 # - gate: fails a PR whose body links (`Closes #N` / `Refs #N`) an issue that is
 #   not refined, re-evaluating the issue itself rather than trusting the label.
-#   It runs on PR events only; after refining the issue, re-run the check.
+#   Closed issues are skipped. It runs on PR events only; after refining the
+#   issue, re-run the check. It runs the PR's own copy of the script, so it is
+#   a reminder, not an enforcement boundary.
 #
 # Every `uses:` is pinned to a commit SHA; the trailing comment records the
 # tag it was at when pinned.
