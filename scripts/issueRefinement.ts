@@ -65,56 +65,111 @@ export const BODY_FORMS: BodyForm[] = [
   },
 ]
 
-const FENCE = /^\s*(```|~~~)/
-const HEADING = /^#{1,6}\s+(.+?)\s*#*\s*$/
-
-const DETAILS = /<details[\s>][\s\S]*?<\/details>/gi
-
-/**
- * Removes collapsed `<details>` blocks. They hold supplementary material (such
- * as the original todo/ file a migrated issue quotes), not the issue's plan.
- */
-export function stripDetails(body: string): string {
-  return body.replace(DETAILS, '')
+interface Fence {
+  char: string
+  length: number
 }
 
-/** Splits Markdown into `heading -> content`, ignoring headings inside code fences. */
-export function parseSections(body: string): Map<string, string> {
-  const sections = new Map<string, string>()
-  let current: string | null = null
-  let inFence = false
-  for (const line of stripDetails(body).split(/\r?\n/)) {
-    if (FENCE.test(line)) inFence = !inFence
-    const heading = inFence ? null : HEADING.exec(line)
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/
+const HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/
+const INLINE_CODE = /`[^`\n]*`/g
+
+/** Code-fence state after `line`, per CommonMark: a fence closes on the same character, at least as long. */
+export function nextFence(fence: Fence | null, line: string): Fence | null {
+  if (!fence) {
+    const open = FENCE_OPEN.exec(line)
+    return open ? { char: open[1]![0]!, length: open[1]!.length } : null
+  }
+  const close = FENCE_CLOSE.exec(line)
+  return close && close[1]![0] === fence.char && close[1]!.length >= fence.length ? null : fence
+}
+
+/** How many `<details>` blocks `line` opens minus closes, ignoring inline code. */
+export function detailsDelta(line: string): number {
+  const text = line.replace(INLINE_CODE, '')
+  const opened = text.match(/<details[\s>]/gi)?.length ?? 0
+  const closed = text.match(/<\/details\s*>/gi)?.length ?? 0
+  return opened - closed
+}
+
+export interface Section {
+  title: string
+  level: number
+  content: string
+}
+
+interface ScanState {
+  fence: Fence | null
+  details: number
+}
+
+/** The heading `line` starts, if it counts as one: outside code fences and `<details>` blocks. */
+function scanLine(state: ScanState, line: string): RegExpExecArray | null {
+  if (state.fence) {
+    state.fence = nextFence(state.fence, line)
+    return null
+  }
+  state.fence = nextFence(null, line)
+  if (state.fence) return null
+  const heading = state.details === 0 ? HEADING.exec(line) : null
+  state.details = Math.max(0, state.details + detailsDelta(line))
+  return heading
+}
+
+/**
+ * Splits Markdown into sections in document order. A section's content runs
+ * to the next heading of the same or a higher level, so it includes its
+ * subsections. Headings inside code fences or `<details>` blocks (such as
+ * the original todo/ file a migrated issue quotes) are content, not headings.
+ */
+export function parseSections(body: string): Section[] {
+  const sections: Section[] = []
+  const open: Section[] = []
+  const state: ScanState = { fence: null, details: 0 }
+  for (const line of body.split(/\r?\n/)) {
+    const heading = scanLine(state, line)
     if (heading) {
-      current = heading[1]!.trim()
-      if (!sections.has(current)) sections.set(current, '')
-    } else if (current !== null) {
-      sections.set(current, `${sections.get(current)}${line}\n`)
+      const level = heading[1]!.length
+      while (open.length > 0 && open.at(-1)!.level >= level) open.pop()
+    }
+    for (const section of open) section.content += `${line}\n`
+    if (heading) {
+      const section = { title: heading[2]!.trim(), level: heading[1]!.length, content: '' }
+      sections.push(section)
+      open.push(section)
     }
   }
   return sections
 }
 
-/** Content that says nothing: whitespace, HTML comments, and Issue Forms' empty marker. */
+const HEADING_LINE = /^ {0,3}#{1,6}\s.*$/gm
+
+/** Content that says nothing: whitespace, headings, HTML comments, and Issue Forms' empty marker. */
 export function hasContent(text: string): boolean {
-  const stripped = text.replace(/<!--[\s\S]*?-->/g, '').replace(/_No response_/g, '')
+  const stripped = text
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/_No response_/g, '')
+    .replace(HEADING_LINE, '')
   return stripped.trim().length > 0
 }
 
-function findSection(sections: Map<string, string>, rule: SectionRule): string | null {
-  for (const [heading, content] of sections) {
-    if (rule.aliases.some(alias => heading.includes(alias))) return content
-  }
-  return null
+/** The section that satisfies `rule`, preferring an exact title; each section satisfies one rule. */
+function claimSection(sections: Section[], rule: SectionRule, used: Set<Section>): Section | null {
+  const free = sections.filter(s => !used.has(s))
+  const found =
+    free.find(s => rule.aliases.includes(s.title)) ?? free.find(s => rule.aliases.some(alias => s.title.includes(alias)))
+  if (found) used.add(found)
+  return found ?? null
 }
 
 /** Labels of the form's sections that are missing or empty. */
-export function missingSections(sections: Map<string, string>, form: BodyForm): string[] {
+export function missingSections(sections: Section[], form: BodyForm): string[] {
+  const used = new Set<Section>()
   return form.sections
     .filter(rule => {
-      const content = findSection(sections, rule)
-      return content === null || !hasContent(content)
+      const found = claimSection(sections, rule, used)
+      return found === null || !hasContent(found.content)
     })
     .map(rule => rule.label)
 }
@@ -180,12 +235,19 @@ export function renderStickyComment(evaluation: Evaluation, rulesUrl: string): s
   ].join('\n')
 }
 
-const LINK = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|part of)\b:?\s+#(\d+)\b/gi
+const KEYWORD = String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|part of)\b:?\s+`
 
-/** Same-repository issue numbers a PR body links with a closing keyword or `Refs`. */
-export function linkedIssueNumbers(prBody: string | null): number[] {
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Issue numbers of `repo` (owner/name) that a PR body links with a closing
+ * keyword or `Refs`, written as `#N` or as the issue's URL.
+ */
+export function linkedIssueNumbers(prBody: string | null, repo: string): number[] {
+  const url = `https://github\\.com/${escapeRegExp(repo)}/issues/`
+  const link = new RegExp(`${KEYWORD}(?:#|${url})(\\d+)\\b`, 'gi')
   const numbers = new Set<number>()
-  for (const match of (prBody ?? '').matchAll(LINK)) {
+  for (const match of (prBody ?? '').matchAll(link)) {
     const number = Number(match[1])
     if (Number.isSafeInteger(number) && number > 0) numbers.add(number)
   }

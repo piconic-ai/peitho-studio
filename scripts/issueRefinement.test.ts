@@ -54,32 +54,60 @@ _No response_
 
 const ready = { type: 'Feature', priority: 'Medium' }
 
+const titles = (body: string) => parseSections(body).map(section => section.title)
+const contentOf = (body: string, title: string) => parseSections(body).find(s => s.title === title)?.content.trim()
+
 describe('parseSections', () => {
-  test('spec: maps each heading to the text under it', () => {
-    const sections = parseSections('intro\n## A\nfirst\n### B\nsecond\n')
-    expect([...sections.keys()]).toEqual(['A', 'B'])
-    expect(sections.get('A')?.trim()).toBe('first')
-    expect(sections.get('B')?.trim()).toBe('second')
+  test('spec: lists sections in order with the text under each', () => {
+    const body = 'intro\n## A\nfirst\n## B\nsecond\n'
+    expect(titles(body)).toEqual(['A', 'B'])
+    expect(contentOf(body, 'A')).toBe('first')
+    expect(contentOf(body, 'B')).toBe('second')
   })
 
-  test('adversarial: headings inside code fences, closing hashes and CRLF', () => {
-    const sections = parseSections('## Real ##\r\n```\n## Fake\n```\ntext\r\n')
-    expect([...sections.keys()]).toEqual(['Real'])
-    expect(sections.get('Real')).toContain('## Fake')
+  test('spec: a section includes its subsections, up to the next heading of its level', () => {
+    const body = '## 受け入れ条件\n### 自動チェック\n- [ ] a\n### 人の確認\n- [ ] b\n## Next\nx\n'
+    expect(titles(body)).toEqual(['受け入れ条件', '自動チェック', '人の確認', 'Next'])
+    expect(contentOf(body, '受け入れ条件')).toBe('### 自動チェック\n- [ ] a\n### 人の確認\n- [ ] b')
+    expect(contentOf(body, '自動チェック')).toBe('- [ ] a')
   })
 
-  test('adversarial: headings inside <details> are supplementary and ignored', () => {
-    const body = '## Plan\nreal\n<details>\n<summary>old todo</summary>\n\n## テスト\nold\n</details>\n<DETAILS open>\n## 方針\n</DETAILS>\n'
-    expect([...parseSections(body).keys()]).toEqual(['Plan'])
+  test('adversarial: closing hashes are dropped but a trailing # in the title is kept', () => {
+    expect(titles('## Real ##\r\n## C#\n')).toEqual(['Real', 'C#'])
   })
 
-  test('adversarial: an unclosed <details> is kept rather than swallowing the rest', () => {
-    expect([...parseSections('<details>\n## 目的\nkept\n').keys()]).toEqual(['目的'])
+  test('adversarial: headings inside code fences are content', () => {
+    const body = '## Real\n```\n## Fake\n```\ntext\n'
+    expect(titles(body)).toEqual(['Real'])
+    expect(contentOf(body, 'Real')).toContain('## Fake')
+  })
+
+  test('adversarial: a fence closes only on the same character, at least as long', () => {
+    const mixed = '## A\n```md\n~~~\n# not heading\n```\n## B\nb\n'
+    expect(titles(mixed)).toEqual(['A', 'B'])
+    const nested = '## A\n````md\n```js\n# not heading\n```\n````\n## B\nb\n'
+    expect(titles(nested)).toEqual(['A', 'B'])
+  })
+
+  test('adversarial: headings inside <details> are content, and the text still counts', () => {
+    const body = '## 調査結果\n<details>\n<summary>log</summary>\n\n## テスト\nold\n</details>\n'
+    expect(titles(body)).toEqual(['調査結果'])
+    expect(contentOf(body, '調査結果')).toContain('old')
+  })
+
+  test('adversarial: nested <details>, open <details> and inline mentions', () => {
+    expect(titles('<details>\n<details>\ninner\n</details>\n## 目的\nhidden\n</details>\n## Shown\n')).toEqual(['Shown'])
+    expect(titles('<DETAILS open>\n## 方針\n</DETAILS>\n## Shown\n')).toEqual(['Shown'])
+    expect(titles('## A\n`<details>` を使う\n## B\n<details>\n## C\n</details>\n')).toEqual(['A', 'B'])
+  })
+
+  test('adversarial: <details> inside a code fence does not hide later headings', () => {
+    expect(titles('```html\n<details>\n```\n## Shown\n')).toEqual(['Shown'])
   })
 
   test('adversarial: empty body and text without headings yield nothing', () => {
-    expect(parseSections('').size).toBe(0)
-    expect(parseSections('just words\n#hashtag\n').size).toBe(0)
+    expect(parseSections('')).toEqual([])
+    expect(parseSections('just words\n#hashtag\n')).toEqual([])
   })
 })
 
@@ -89,7 +117,7 @@ describe('hasContent', () => {
   })
 
   test('adversarial: whitespace, HTML comments and _No response_ do not count', () => {
-    for (const text of ['', '  \n\t\n', '<!-- fill me -->\n', '\n_No response_\n', '<!--\nmulti\n-->_No response_']) {
+    for (const text of ['', '  \n\t\n', '<!-- fill me -->\n', '\n_No response_\n', '<!--\nmulti\n-->_No response_', '### 自動チェック\n']) {
       expect(hasContent(text)).toBe(false)
     }
   })
@@ -109,6 +137,23 @@ describe('matchForm', () => {
 
   test('adversarial: a refined body with one empty section falls back to no form', () => {
     expect(matchForm(refinedBody.replace('CLI を呼ぶ。', '<!-- TODO -->'))).toBeNull()
+  })
+
+  test('spec: sections written as subsections only still count', () => {
+    const body = refinedBody.replace('- [ ] 書き出せる', '### 自動チェック\n- [ ] a\n### 人の確認\n- [ ] b')
+    expect(matchForm(body)?.name).toBe('refined')
+  })
+
+  test('adversarial: one heading cannot satisfy several sections', () => {
+    const merged = '## 目的\na\n## スコープ・調査・方針・責務・テスト\nb\n## 受け入れ条件\nc\n'
+    expect(matchForm(merged)).toBeNull()
+    const testPlan = refinedBody.replace('## 方針\nCLI を呼ぶ。\n\n', '').replace('## テスト', '## テスト方針')
+    expect(matchForm(testPlan)).toBeNull()
+  })
+
+  test('adversarial: exact titles are preferred so a compound heading does not steal one', () => {
+    const body = refinedBody.replace('## テスト', '## テスト方針')
+    expect(matchForm(body)?.name).toBe('refined')
   })
 
   test('adversarial: a refined body that also has idea sections stays refined', () => {
@@ -174,26 +219,41 @@ describe('renderStickyComment', () => {
 })
 
 describe('linkedIssueNumbers', () => {
+  const repo = 'piconic-ai/peitho-studio'
+
   test('spec: closing keywords and Refs in any case, deduplicated and sorted', () => {
     const body = 'Closes #12\nfixes: #3\nRefs #12\nResolved #40\npart of #7\nREF #9'
-    expect(linkedIssueNumbers(body)).toEqual([3, 7, 9, 12, 40])
+    expect(linkedIssueNumbers(body, repo)).toEqual([3, 7, 9, 12, 40])
+  })
+
+  test('spec: issue URLs of the same repository count', () => {
+    const body = 'Closes https://github.com/piconic-ai/peitho-studio/issues/12\nRefs https://github.com/Piconic-AI/Peitho-Studio/issues/5'
+    expect(linkedIssueNumbers(body, repo)).toEqual([5, 12])
   })
 
   test('adversarial: bare mentions, other repositories and lookalike words are ignored', () => {
     const body = [
       'by @someone in #262',
       'Closes piconic-ai/barefootjs#5',
+      'Closes https://github.com/piconic-ai/barefootjs/issues/6',
+      'Closes https://github.com/piconic-ai/peitho-studio/pull/13',
+      'Fixes https://github.comXpiconic-ai/peitho-studio/issues/15',
       'prefixes #8',
       'enclosed #11',
       'Fixes #0',
       'Closes#14',
     ].join('\n')
-    expect(linkedIssueNumbers(body)).toEqual([])
+    expect(linkedIssueNumbers(body, repo)).toEqual([])
+  })
+
+  test('adversarial: regex characters in the repository name are literal', () => {
+    expect(linkedIssueNumbers('Closes https://github.com/aXb/c/issues/1', 'a.b/c')).toEqual([])
+    expect(linkedIssueNumbers('Closes https://github.com/a.b/c/issues/1', 'a.b/c')).toEqual([1])
   })
 
   test('adversarial: null and empty bodies link nothing', () => {
-    expect(linkedIssueNumbers(null)).toEqual([])
-    expect(linkedIssueNumbers('')).toEqual([])
+    expect(linkedIssueNumbers(null, repo)).toEqual([])
+    expect(linkedIssueNumbers('', repo)).toEqual([])
   })
 })
 
