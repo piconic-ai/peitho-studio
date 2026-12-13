@@ -29,8 +29,12 @@ interface Issue {
 interface Comment {
   id: number
   body: string
-  user: { type: string } | null
+  user: { login: string } | null
 }
+
+// The workflow posts with GITHUB_TOKEN; matching the login as well as the
+// marker keeps other bots' and people's comments out of reach.
+const STICKY_AUTHOR = 'github-actions[bot]'
 
 const token = process.env.GITHUB_TOKEN
 const repo = process.env.GITHUB_REPOSITORY
@@ -91,7 +95,10 @@ async function syncLabel(issue: Issue, wanted: boolean): Promise<void> {
 
 async function syncComment(issue: Issue, evaluation: Evaluation): Promise<void> {
   const comments = await paginate<Comment>(`/issues/${issue.number}/comments`)
-  const sticky = comments.find(c => c.user?.type === 'Bot' && c.body.startsWith(STICKY_MARKER))
+  const [sticky, ...duplicates] = comments.filter(
+    c => c.user?.login === STICKY_AUTHOR && c.body.startsWith(STICKY_MARKER),
+  )
+  for (const duplicate of duplicates) await api('DELETE', `/issues/comments/${duplicate.id}`)
   const body = renderStickyComment(evaluation, rulesUrl)
   if (sticky) {
     if (sticky.body !== body) await api('PATCH', `/issues/comments/${sticky.id}`, { body })
@@ -127,29 +134,50 @@ async function runSweep(): Promise<void> {
   for (const issue of issues) await syncIssue(issue)
 }
 
-function describePrIssue(issue: Issue, evaluation: Evaluation): string {
-  const head = `- #${issue.number} ${issue.title}: ${evaluation.status}`
-  return [head, ...evaluation.problems.map(problem => `  - ${problem}`)].join('\n')
+interface PrIssueResult {
+  line: string
+  failed: boolean
+}
+
+async function fetchIssue(number: number): Promise<Issue | null> {
+  try {
+    return await api<Issue>('GET', `/issues/${number}`)
+  } catch (error) {
+    if (/: (404|410) /.test(String(error))) return null
+    throw error
+  }
+}
+
+async function checkPrIssue(number: number): Promise<PrIssueResult | null> {
+  const issue = await fetchIssue(number)
+  if (!issue) return { line: `- #${number}: not found (wrong number or deleted issue)`, failed: true }
+  if (issue.pull_request) return null
+  if (issue.state !== 'open') return { line: `- #${number} ${issue.title}: closed, skipped`, failed: false }
+  const evaluation = evaluate(issue)
+  const head = `- #${number} ${issue.title}: ${evaluation.status}`
+  return {
+    line: [head, ...evaluation.problems.map(problem => `  - ${problem}`)].join('\n'),
+    failed: evaluation.status !== 'ready',
+  }
 }
 
 async function runPr(number: number): Promise<void> {
   const pr = await api<{ body: string | null }>('GET', `/pulls/${number}`)
-  const linked = linkedIssueNumbers(pr.body)
-  const lines: string[] = []
-  let failed = false
+  const linked = linkedIssueNumbers(pr.body, repo!)
+  const results: PrIssueResult[] = []
   for (const issueNumber of linked) {
-    const issue = await api<Issue>('GET', `/issues/${issueNumber}`)
-    if (issue.pull_request) continue
-    const evaluation = evaluate(issue)
-    if (evaluation.status !== 'ready') failed = true
-    lines.push(describePrIssue(issue, evaluation))
+    const result = await checkPrIssue(issueNumber)
+    if (result) results.push(result)
   }
+  const failed = results.some(result => result.failed)
   const summary = [
     '## Issue refinement',
     '',
-    linked.length === 0 ? 'No linked issues (`Closes #N` / `Refs #N`); nothing to check.' : lines.join('\n'),
+    results.length === 0
+      ? 'No linked issues (`Closes #N` / `Refs #N`); nothing to check.'
+      : results.map(result => result.line).join('\n'),
     '',
-    failed ? `Refine the issues above first: ${rulesUrl}` : 'All linked issues are refined.',
+    failed ? `Fix the issues above first: ${rulesUrl}` : 'All linked open issues are refined.',
   ].join('\n')
   console.log(summary)
   if (process.env.GITHUB_STEP_SUMMARY) await Bun.write(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`)
