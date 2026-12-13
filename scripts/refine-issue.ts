@@ -73,7 +73,6 @@ async function runDecide(): Promise<void> {
     bodyChanged: payload.changes?.body !== undefined,
     isPullRequest: Boolean(issue.pull_request),
     issueOpen: issue.state === 'open',
-    issueAuthor: issue.user?.login ?? '',
     awaitingAnswers: human ? await awaitingAnswers(issue.number) : false,
     comment: comment ? { body: comment.body, author: comment.user.login, isBot: !human } : null,
     commenterCanWrite: human ? await canWrite(comment.user.login) : false,
@@ -105,10 +104,9 @@ async function runPost(numberArg: string | undefined): Promise<void> {
   const ai = { type: [meta.type, meta.pendingType], priority: [meta.priority, meta.pendingPriority] }
   const type = fieldToApply(current.type, ai.type, draft.type)
   const priority = fieldToApply(current.priority, ai.priority, draft.priority)
-  const author = issue.user?.login ?? 'author'
   const save = async (owned: { type: string | null; priority: string | null }, pending: typeof owned) => {
     const meta = { ...owned, pendingType: pending.type, pendingPriority: pending.priority, status: draft.status, run: runId }
-    plan = await upsertPlan(number, plan, renderPlanComment(draft, author, meta))
+    plan = await upsertPlan(number, plan, renderPlanComment(draft, meta))
   }
   // Two-phase so a failed field write never makes a value of the AI's look
   // like a person's: first record what the AI owns now and what it is about to

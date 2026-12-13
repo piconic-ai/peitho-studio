@@ -13,8 +13,7 @@ export interface TriggerFacts {
   bodyChanged: boolean
   isPullRequest: boolean
   issueOpen: boolean
-  issueAuthor: string
-  /** The plan comment holds questions, so a reply may answer them. */
+  /** The plan comment holds questions for maintainers, so a writer's reply may answer them. */
   awaitingAnswers: boolean
   comment: { body: string; author: string; isBot: boolean } | null
   commenterCanWrite: boolean
@@ -41,8 +40,8 @@ function decideComment(facts: TriggerFacts): TriggerDecision {
   if (comment.body.trimStart().startsWith('/refine')) {
     return facts.commenterCanWrite ? run('/refine by a writer') : skip('/refine needs write access')
   }
-  const answerer = comment.author === facts.issueAuthor || facts.commenterCanWrite
-  if (facts.awaitingAnswers && answerer) return run('reply while the plan comment awaits answers')
+  // Questions are the maintainers' to decide, so only a writer's reply answers them.
+  if (facts.awaitingAnswers && facts.commenterCanWrite) return run('writer replied while the plan comment awaits answers')
   return skip('ordinary comment')
 }
 
@@ -178,10 +177,10 @@ export function ownedAfter(current: string | null, aiValues: Array<string | null
 }
 
 /** Body of the plan comment. `meta.type`/`meta.priority` record what the AI owns now. */
-export function renderPlanComment(output: RefineOutput, issueAuthor: string, meta: PlanMeta): string {
+export function renderPlanComment(output: RefineOutput, meta: PlanMeta): string {
   const intro =
     output.status === 'questions'
-      ? `@${issueAuthor} 整理を進めるために、次の点を教えてください。返信すると自動で整理し直します。`
+      ? 'メンテナの判断が必要な点があります（AI による整理・自動）。書き込み権限のある方が返信すると、その判断で整理し直します。報告者の方の回答は必要ありません。'
       : 'AI による整理です（自動）。Issue の本文は書き換えていません。前提が違う場合は本文を編集すると整理し直します。'
   return [
     PLAN_MARKER,
