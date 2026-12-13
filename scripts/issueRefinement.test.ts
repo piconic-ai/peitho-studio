@@ -247,9 +247,9 @@ describe('evaluateIssue', () => {
     expect(evaluateIssue({ ...ready, body: report, plan: ideaBody }).status).toBe('unrefined')
   })
 
-  test('adversarial: the more refined of plan and body wins', () => {
-    expect(evaluateIssue({ ...ready, body: refinedBody, plan: ideaBody }).status).toBe('ready')
-    expect(evaluateIssue({ ...ready, body: ideaBody, plan: '' }).status).toBe('unrefined')
+  test('adversarial: once a plan comment exists it alone counts, even over a planned body', () => {
+    expect(evaluateIssue({ ...ready, body: refinedBody, plan: ideaBody }).status).toBe('unrefined')
+    expect(evaluateIssue({ ...ready, body: refinedBody, plan: '' }).status).toBe('violation')
   })
 })
 

@@ -233,12 +233,11 @@ function metadataProblems(facts: IssueFacts): string[] {
 }
 
 /**
- * The form of whichever text is most refined: the plan comment or the body.
- * A refined form wins over an earlier-stage one, and the plan over the body.
+ * The text the issue is judged by: the plan comment once there is one (it
+ * may hold open questions even when the body looks planned), else the body.
  */
-export function bestForm(texts: Array<string | null>): BodyForm | null {
-  const forms = texts.map(text => (text ? matchForm(text) : null))
-  return forms.find(form => form?.ready) ?? forms.find(form => form !== null) ?? null
+export function planText(facts: Pick<IssueFacts, 'plan' | 'body'>): string {
+  return facts.plan ?? facts.body ?? ''
 }
 
 function formProblem(): string {
@@ -246,7 +245,7 @@ function formProblem(): string {
 }
 
 export function evaluateIssue(facts: IssueFacts): Evaluation {
-  const form = bestForm([facts.plan, facts.body])
+  const form = matchForm(planText(facts))
   const problems = metadataProblems(facts)
   if (!form) problems.push(formProblem())
   if (problems.length > 0) return { status: 'violation', form: form?.name ?? null, problems }
