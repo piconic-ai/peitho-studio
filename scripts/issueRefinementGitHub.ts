@@ -26,7 +26,7 @@ export interface Issue {
 export interface Comment {
   id: number
   body: string
-  user: { login: string } | null
+  user: { login: string; type?: string } | null
 }
 
 /** The workflows post with GITHUB_TOKEN; only its comments are ours to edit or delete. */

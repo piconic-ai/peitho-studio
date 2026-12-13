@@ -227,3 +227,18 @@ export function pullfrogOutputFromLog(log: string): string | null {
   const restored = Buffer.from(base64 + CLOSING_BRACE_BASE64, 'base64').toString('utf8')
   return isJson(restored) ? restored : null
 }
+
+const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/
+
+/**
+ * The distinct people who commented, in order of first comment: bots and
+ * anything not shaped like a GitHub login are dropped, since the result is
+ * written into the agent's prompt.
+ */
+export function humanCommenters(comments: Array<{ user: { login: string; type?: string } | null }>): string[] {
+  const logins = comments
+    .map(comment => comment.user)
+    .filter(user => user !== null && user.type !== 'Bot' && LOGIN.test(user.login))
+    .map(user => user!.login)
+  return [...new Set(logins)]
+}

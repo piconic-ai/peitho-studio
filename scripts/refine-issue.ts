@@ -24,6 +24,7 @@ import {
   credentialProblem,
   decideTrigger,
   fieldToApply,
+  humanCommenters,
   isStaleRun,
   metaFrom,
   ownedAfter,
@@ -78,7 +79,17 @@ async function runDecide(): Promise<void> {
     commenterCanWrite: human ? await canWrite(comment.user.login) : false,
   })
   console.log(`decision: ${decision.run ? 'run' : 'skip'} (${decision.reason})`)
-  await writeOutputs({ run: String(decision.run), issue: String(issue.number) })
+  const maintainers = decision.run ? await maintainersOn(issue.number) : []
+  await writeOutputs({ run: String(decision.run), issue: String(issue.number), maintainers: maintainers.join(', ') })
+}
+
+/** Commenters on the issue with write access: the only people whose comments decide. */
+async function maintainersOn(number: number): Promise<string[]> {
+  const maintainers: string[] = []
+  for (const login of humanCommenters(await listComments(number))) {
+    if (await canWrite(login)) maintainers.push(login)
+  }
+  return maintainers
 }
 
 /** The draft job's output, read from its log and vetted before anything is written. */

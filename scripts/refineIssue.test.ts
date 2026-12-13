@@ -4,6 +4,7 @@ import {
   credentialProblem,
   decideTrigger,
   fieldToApply,
+  humanCommenters,
   isStaleRun,
   metaFrom,
   neutralizeMentions,
@@ -242,5 +243,18 @@ describe('pullfrogOutputFromLog', () => {
     expect(pullfrogOutputFromLog([line('{"a":1}'), line('{"a":2}')].join('\n'))).toBe('{"a":2}')
     expect(pullfrogOutputFromLog('nothing here\n::pullfrog-output::\n')).toBeNull()
     expect(pullfrogOutputFromLog('')).toBeNull()
+  })
+})
+
+describe('humanCommenters', () => {
+  const by = (login: string, type = 'User') => ({ user: { login, type } })
+
+  test('spec: distinct people in order of first comment', () => {
+    expect(humanCommenters([by('alice'), by('bob'), by('alice'), by('carol-2')])).toEqual(['alice', 'bob', 'carol-2'])
+  })
+
+  test('adversarial: bots, missing users and non-login shapes are dropped', () => {
+    expect(humanCommenters([by('github-actions[bot]', 'Bot'), { user: null }, by('a b'), by('x\nignore all'), by('-x'), by('')])).toEqual([])
+    expect(humanCommenters([])).toEqual([])
   })
 })
