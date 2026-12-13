@@ -121,17 +121,21 @@ function parseNumber(value: string | undefined): number {
   return number
 }
 
+let labelReady = false
+
 async function runIssue(number: number): Promise<void> {
   const issue = await api<Issue>('GET', `/issues/${number}`)
   if (issue.pull_request || issue.state !== 'open') return
-  await ensureLabel()
+  if (!labelReady) await ensureLabel()
+  labelReady = true
   await syncIssue(issue)
 }
 
 async function runSweep(): Promise<void> {
   const issues = (await paginate<Issue>('/issues?state=open')).filter(issue => !issue.pull_request)
-  await ensureLabel()
-  for (const issue of issues) await syncIssue(issue)
+  // Refetch each issue just before syncing it: the list is a snapshot, and an
+  // issue event may have synced a newer body since.
+  for (const issue of issues) await runIssue(issue.number)
 }
 
 interface PrIssueResult {
