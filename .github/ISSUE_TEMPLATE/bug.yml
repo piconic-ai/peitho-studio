@@ -1,0 +1,33 @@
+name: Bug
+description: 期待どおりに動かない・エラーが出る
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        報告の段階ではこの形で十分です。実装の前に整理します（[docs/issue-refinement.md](https://github.com/piconic-ai/peitho-studio/blob/main/docs/issue-refinement.md)）。
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 現象
+      description: 何が起きたか。スクリーンショットや動画があれば貼ってください。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      placeholder: |
+        1. デッキを開く
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期待する動作
+  - type: input
+    id: version
+    attributes:
+      label: バージョン
+      description: Peitho Studio のバージョン（メニューの「Peitho Studioについて」）
