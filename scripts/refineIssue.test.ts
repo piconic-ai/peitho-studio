@@ -220,6 +220,21 @@ describe('pullfrogOutputFromLog', () => {
     expect(pullfrogOutputFromLog(log)).toBe('{"comment":"日本語"}')
   })
 
+  test('spec: restores a final `}` that Actions masked as `***`', () => {
+    const json = '{"comment":"ab"}'
+    expect(json.length % 3).toBe(1)
+    const encoded = Buffer.from(json).toString('base64')
+    expect(encoded.endsWith('fQ==')).toBe(true)
+    const log = `2026-12-13T12:52:36Z ::pullfrog-output::${encoded.slice(0, -4)}***`
+    expect(pullfrogOutputFromLog(log)).toBe(json)
+  })
+
+  test('adversarial: a masked tail that does not restore to JSON gives null', () => {
+    const encoded = Buffer.from('{"comment":"abc"}').toString('base64')
+    expect(pullfrogOutputFromLog(`::pullfrog-output::${encoded.slice(0, -4)}***`)).toBeNull()
+    expect(pullfrogOutputFromLog('::pullfrog-output::***')).toBeNull()
+  })
+
   test('adversarial: the last output line wins, and a log without one gives null', () => {
     expect(pullfrogOutputFromLog([line('{"a":1}'), line('{"a":2}')].join('\n'))).toBe('{"a":2}')
     expect(pullfrogOutputFromLog('nothing here\n::pullfrog-output::\n')).toBeNull()
