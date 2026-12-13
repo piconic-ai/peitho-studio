@@ -1,8 +1,8 @@
 {
-  "version": "0.24.0",
+  "version": "0.25.1",
   "repository": "tomasz-tomczyk/crit",
   "sha256": {
-    "aarch64-apple-darwin": "5670f79f2f06c4e15b7c64dd11423357208917d4b25f18ba4c904a5c725b138a",
-    "x86_64-apple-darwin": "4213fa2d09a1771d35042e6c68796fd758694c9aacc92224010be53d9d577e2f"
+    "aarch64-apple-darwin": "0711777745b5b5e689d2d58e30c97c9e93fd7511d2e0dab9b498eeeba791198b",
+    "x86_64-apple-darwin": "3aa79621b80ea58e3014663484b3cd751a15801f68f10e1dc2063c11fbfe9cb5"
   }
 }
