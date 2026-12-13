@@ -18,7 +18,9 @@ an existing issue when it covers the same outcome. Write plans in Japanese
 with the goal, scope and exclusions, investigation findings, approach,
 layer ownership, tests, and acceptance criteria. Keep automated checks and
 items requiring human judgment separate. For an unrefined idea, record only
-what is known and identify the open questions.
+what is known and identify the open questions. Set each issue's Type and
+Priority. CI checks these rules and fails PRs linked to unrefined issues;
+see `docs/issue-refinement.md` for the exact headings and `/refine`.
 
 When implementing an issue, read its full body and comments, follow its
 scope, and link the implementation PR to the issue. Keep the issue open
