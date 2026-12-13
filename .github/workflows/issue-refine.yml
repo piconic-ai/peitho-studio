@@ -108,6 +108,11 @@ jobs:
 
   post:
     needs: [decide, draft]
+    # Serialize writes per issue so the stale-run check and the writes after it
+    # are not interleaved with another run's. Never cancel a post midway.
+    concurrency:
+      group: issue-refine-post-${{ needs.decide.outputs.issue }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
