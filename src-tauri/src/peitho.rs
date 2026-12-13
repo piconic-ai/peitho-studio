@@ -906,7 +906,11 @@ pub fn trust_open_deck(app: AppHandle, window: WebviewWindow, session: State<Pei
         let guard = session.0.lock().map_err(|_| "session lock poisoned".to_string())?;
         guard.get(window.label()).ok_or_else(|| "no deck is open".to_string())?.deck_dir.clone()
     };
-    trust_deck_dir(&app, &deck_dir)
+    trust_deck_dir(&app, &deck_dir)?;
+    if let Some(state) = session.0.lock().map_err(|_| "session lock poisoned".to_string())?.get(window.label()) {
+        state.asset_server.set_fonts_trusted(true);
+    }
+    Ok(())
 }
 
 /// Watches `deck_path` for changes and emits `DECK_FILE_CHANGED_EVENT`
@@ -1105,6 +1109,7 @@ pub fn open_deck(
     // can be fixed in the editor (see todo/open-broken-deck.md). Only the
     // asset server has nothing to serve until a render goes through.
     let asset_server = AssetServer::start().map_err(|err| err.to_string())?;
+    asset_server.set_fonts_trusted(is_deck_dir_trusted(&app, &deck_dir));
     let render = render_outcome(pipeline::render_source(&deck_path, &source), asset_server.base_url.clone(), |output| asset_server.update(output))?;
 
     let watcher = watch_deck_file(window.clone(), &deck_path)

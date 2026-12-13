@@ -36,6 +36,9 @@ struct ServedState {
     /// stale; the map lives as long as the deck window.
     draft_assets: HashMap<String, PathBuf>,
     fonts_source: Option<PathBuf>,
+    /// Whether the deck's folder is trusted: only then are fonts from a
+    /// `fonts:` source outside the deck served (see `local_font`).
+    fonts_trusted: bool,
     deck_dir: PathBuf,
 }
 
@@ -61,6 +64,10 @@ impl ServedState {
             return Err(404);
         }
         let source = self.fonts_source.as_ref().ok_or(404u16)?;
+        // A source outside the deck is outside what opening it approved.
+        if !self.fonts_trusted && !self.is_inside_deck(source) {
+            return Err(404);
+        }
         let path = if source.is_dir() {
             // `join` would replace the directory with an absolute name.
             if std::path::Path::new(name).is_absolute() { return Err(404); }
@@ -206,6 +213,15 @@ impl AssetServer {
             state.image_assets = output.image_assets.clone();
             state.fonts_source = output.fonts_source.clone();
             state.deck_dir = output.deck_dir.clone();
+        }
+    }
+
+    /// Whether the deck's folder is trusted, which lets a `fonts:` source
+    /// outside the deck be served. Kept across renders; set on open and when
+    /// the user trusts the folder.
+    pub fn set_fonts_trusted(&self, trusted: bool) {
+        if let Ok(mut state) = self.state.lock() {
+            state.fonts_trusted = trusted;
         }
     }
 
@@ -444,6 +460,7 @@ mod tests {
             let source = format!("---\nfonts: {value}\n---\n# Intro\n");
             let output = crate::engine::pipeline::render_source(&dir.path().join("deck.md"), &source).unwrap();
             state.lock().unwrap().fonts_source = output.fonts_source;
+            state.lock().unwrap().fonts_trusted = true;
             assert_eq!(respond(&state, "/fonts/custom.woff2"), Ok((b"font".to_vec(), "font/woff2")));
             assert_eq!(respond(&state, "/fonts/../faces/other.woff2"), Err(404));
         }
@@ -481,6 +498,7 @@ mod tests {
         let deck = tempfile::tempdir().unwrap();
         let state = state_for(deck.path().to_path_buf(), HashMap::new());
         state.lock().unwrap().fonts_source = Some(shared.path().to_path_buf());
+        state.lock().unwrap().fonts_trusted = true;
         assert_eq!(respond(&state, "/fonts/theme.woff2"), Ok((b"theme".to_vec(), "font/woff2")));
         assert_eq!(respond(&state, "/fonts/UPPER.WOFF2"), Ok((b"upper".to_vec(), "application/octet-stream")));
         assert_eq!(respond(&state, "/fonts/notes.txt"), Err(404));
@@ -490,11 +508,31 @@ mod tests {
     }
 
     #[test]
+    fn respond_adversarial_fonts_outside_the_deck_need_a_trusted_folder() {
+        let shared = tempfile::tempdir().unwrap();
+        std::fs::write(shared.path().join("theme.woff2"), b"theme").unwrap();
+        let deck = tempfile::tempdir().unwrap();
+        std::fs::create_dir(deck.path().join("fonts")).unwrap();
+        std::fs::write(deck.path().join("fonts/own.woff2"), b"own").unwrap();
+        let state = state_for(deck.path().to_path_buf(), HashMap::new());
+        state.lock().unwrap().fonts_source = Some(shared.path().to_path_buf());
+        assert_eq!(respond(&state, "/fonts/theme.woff2"), Err(404));
+        state.lock().unwrap().fonts_source = Some(shared.path().join("theme.woff2"));
+        assert_eq!(respond(&state, "/fonts/theme.woff2"), Err(404));
+        state.lock().unwrap().fonts_trusted = true;
+        assert_eq!(respond(&state, "/fonts/theme.woff2"), Ok((b"theme".to_vec(), "font/woff2")));
+        state.lock().unwrap().fonts_trusted = false;
+        state.lock().unwrap().fonts_source = Some(deck.path().join("fonts"));
+        assert_eq!(respond(&state, "/fonts/own.woff2"), Ok((b"own".to_vec(), "font/woff2")));
+    }
+
+    #[test]
     fn respond_adversarial_the_font_route_refuses_a_file_that_is_not_a_font() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("id_rsa"), b"key").unwrap();
         std::fs::write(dir.path().join("fonts.json"), b"{}").unwrap();
         let state = state_for(PathBuf::new(), HashMap::new());
+        state.lock().unwrap().fonts_trusted = true;
         state.lock().unwrap().fonts_source = Some(dir.path().join("id_rsa"));
         assert_eq!(respond(&state, "/fonts/id_rsa"), Err(404));
         state.lock().unwrap().fonts_source = Some(dir.path().to_path_buf());
@@ -508,6 +546,7 @@ mod tests {
         let state = state_for(PathBuf::new(), HashMap::new());
         assert_eq!(respond(&state, "/fonts/local.woff2"), Err(404));
         state.lock().unwrap().fonts_source = Some(dir.path().to_path_buf());
+        state.lock().unwrap().fonts_trusted = true;
         for (name, mime) in [("local.woff2", "font/woff2"), ("local.woff", "font/woff"), ("local.ttf", "application/octet-stream")] {
             std::fs::write(dir.path().join(name), b"font bytes").unwrap();
             assert_eq!(respond(&state, &format!("///fonts/{name}?v=1")), Ok((b"font bytes".to_vec(), mime)));
