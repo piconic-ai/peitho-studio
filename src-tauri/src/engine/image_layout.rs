@@ -127,6 +127,7 @@ pub fn check_addition(deck_path: &Path, source: &str, slide_index: usize) -> Res
 /// it had already written — a half-added layout would otherwise be refused
 /// as "already exists" on every retry.
 pub fn add_image_layout(deck_path: &Path, source: &str, slide_index: usize) -> Result<Vec<&'static str>, String> {
+    super::assets::refuse_explicit_layout_write(source)?;
     let deck_dir = pipeline::deck_dir_of(deck_path);
     let files = image_layout_files(deck_dir.join("layouts").is_dir(), deck_dir.join("css").is_dir());
     refuse_taken(&files, |path| std::fs::symlink_metadata(deck_dir.join(path)).is_ok())?;

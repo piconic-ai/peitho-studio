@@ -130,6 +130,18 @@ fn load_css(source: AssetSource) -> Result<Vec<CssFile>, String> {
     Ok(css)
 }
 
+/// Refuses a layout write when the front matter points `layouts:` or `css:`
+/// elsewhere: Studio writes into the deck-adjacent `layouts/` and `css/`,
+/// which an explicit path overrides, so the new files would never be read.
+pub fn refuse_explicit_layout_write(source: &str) -> Result<(), String> {
+    let fm = peitho_core::parse_frontmatter(source).map_err(|err| err.to_string())?;
+    let settings = fm.settings();
+    match (settings.layouts(), settings.css()) {
+        (None, None) => Ok(()),
+        _ => Err("this deck's front matter sets layouts: or css: to another folder, and Peitho Studio can't edit layouts there yet; edit those files directly, or remove the key to use the deck's own layouts/ and css/".to_string()),
+    }
+}
+
 pub fn resolve(deck_dir: &Path, fm: &ParsedFrontmatter) -> Result<ResolvedAssets, RenderError> {
     let settings = fm.settings();
     let source = |key, value| asset_source(deck_dir, fm, key, value);
@@ -212,6 +224,32 @@ mod tests {
         fs::write(dir.path().join("deck.css"), "/* local */").unwrap();
         assert_eq!(resolve(dir.path(), &fm).unwrap().css[0].name, "deck.css");
         assert!(peitho_core::parse_frontmatter("---\ncss: ''\n---\n# Intro").is_err());
+    }
+
+    #[test]
+    fn layout_writes_are_refused_only_when_front_matter_moves_layouts_or_css() {
+        for key in ["layouts", "css"] {
+            let source = format!("---\n{key}: ../shared\n---\n# Intro\n");
+            let err = refuse_explicit_layout_write(&source).unwrap_err();
+            assert!(err.contains("layouts: or css:"), "{err}");
+        }
+        for source in ["# Intro\n", "---\nlang: ja\nsyntaxes: ../s\nfonts: ../f\n---\n# Intro\n"] {
+            assert!(refuse_explicit_layout_write(source).is_ok(), "{source}");
+        }
+        assert!(refuse_explicit_layout_write("---\ncss: ''\n---\n# Intro\n").is_err());
+    }
+
+    #[test]
+    fn add_image_layout_writes_nothing_for_an_explicit_layouts_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("title-body-code.html"), builtin::LAYOUT_HTML).unwrap();
+        let path = dir.path().join("deck.md");
+        let source = "---\nlayouts: shared\n---\n# Intro\n";
+        let err = crate::engine::image_layout::add_image_layout(&path, source, 0).unwrap_err();
+        assert!(err.contains("can't edit layouts there yet"), "{err}");
+        assert!(!dir.path().join("layouts").exists() && !dir.path().join("css").exists());
     }
 
     #[test]
