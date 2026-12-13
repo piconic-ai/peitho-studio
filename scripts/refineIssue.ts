@@ -109,12 +109,15 @@ export interface PlanMeta {
   /** The Type and Priority the AI owns: values it set that nobody has changed since. */
   type: string | null
   priority: string | null
+  /** Values the AI was about to write when it last saved the comment; also its own. */
+  pendingType: string | null
+  pendingPriority: string | null
   status: RefineOutput['status'] | null
   /** The workflow run that wrote the comment; an older run must not overwrite it. */
   run: number | null
 }
 
-const NO_META: PlanMeta = { type: null, priority: null, status: null, run: null }
+const NO_META: PlanMeta = { type: null, priority: null, pendingType: null, pendingPriority: null, status: null, run: null }
 const META_PREFIX = '<!-- issue-refinement-meta '
 const META = /^<!-- issue-refinement-meta (\{[^\n]*?\}) -->$/m
 
@@ -128,7 +131,14 @@ export function metaFrom(planComment: string | null): PlanMeta {
     const value = JSON.parse(match[1]!) as Record<string, unknown>
     const status = value.status === 'refined' || value.status === 'questions' ? value.status : null
     const run = typeof value.run === 'number' && Number.isSafeInteger(value.run) ? value.run : null
-    return { type: text(value.type), priority: text(value.priority), status, run }
+    return {
+      type: text(value.type),
+      priority: text(value.priority),
+      pendingType: text(value.pendingType),
+      pendingPriority: text(value.pendingPriority),
+      status,
+      run,
+    }
   } catch {
     return NO_META
   }
@@ -139,13 +149,17 @@ export function isStaleRun(existing: PlanMeta, run: number): boolean {
   return existing.run !== null && existing.run > run
 }
 
+const isAis = (current: string | null, aiValues: Array<string | null>) =>
+  current !== null && aiValues.includes(current)
+
 /**
  * The value to write to a field, or null to leave it. The AI fills an empty
- * field and updates one it set itself, but never overrides a person's choice.
+ * field and updates one holding a value of its own (`aiValues`: what it owns
+ * and what it was about to write), but never overrides a person's choice.
  */
-export function fieldToApply(current: string | null, lastApplied: string | null, proposed: string): string | null {
+export function fieldToApply(current: string | null, aiValues: Array<string | null>, proposed: string): string | null {
   if (current === proposed) return null
-  if (current === null || current === lastApplied) return proposed
+  if (current === null || isAis(current, aiValues)) return proposed
   return null
 }
 
@@ -157,10 +171,10 @@ export function neutralizeMentions(markdown: string): string {
   return markdown.replace(/@(?=[A-Za-z0-9])/g, '@\u200b')
 }
 
-/** Whether the AI owns a field after this run: it just wrote it, or it still holds the AI's last value. */
-export function ownedAfter(current: string | null, lastApplied: string | null, written: string | null): string | null {
+/** Whether the AI owns a field after this run: it just wrote it, or it still holds a value of the AI's. */
+export function ownedAfter(current: string | null, aiValues: Array<string | null>, written: string | null): string | null {
   if (written !== null) return written
-  return current !== null && current === lastApplied ? current : null
+  return isAis(current, aiValues) ? current : null
 }
 
 /** Body of the plan comment. `meta.type`/`meta.priority` record what the AI owns now. */

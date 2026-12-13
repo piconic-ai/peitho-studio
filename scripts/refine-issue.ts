@@ -101,20 +101,32 @@ async function runPost(numberArg: string | undefined): Promise<void> {
   const plan = findPlan(await listComments(number))
   const meta = metaFrom(plan?.body ?? null)
   if (isStaleRun(meta, runId)) return console.log(`#${number}: run ${meta.run} already wrote a newer plan`)
-  const currentType = issue.type?.name ?? null
-  const currentPriority = priorityFrom(issue.issue_field_values)
-  const type = fieldToApply(currentType, meta.type, draft.type)
-  const priority = fieldToApply(currentPriority, meta.priority, draft.priority)
-  // Record ownership before writing the fields: if a write then fails, the next
-  // run still knows the value it was about to set is the AI's, not a person's.
-  const owned = {
-    type: ownedAfter(currentType, meta.type, type),
-    priority: ownedAfter(currentPriority, meta.priority, priority),
-  }
-  const body = renderPlanComment(draft, issue.user?.login ?? 'author', { ...owned, status: draft.status, run: runId })
-  await upsertPlan(number, plan, body)
+  const current = { type: issue.type?.name ?? null, priority: priorityFrom(issue.issue_field_values) }
+  const ai = { type: [meta.type, meta.pendingType], priority: [meta.priority, meta.pendingPriority] }
+  const type = fieldToApply(current.type, ai.type, draft.type)
+  const priority = fieldToApply(current.priority, ai.priority, draft.priority)
+  const author = issue.user?.login ?? 'author'
+  const save = (owned: { type: string | null; priority: string | null }, pending: typeof owned) =>
+    upsertPlan(number, plan, renderPlanComment(draft, author, {
+      ...owned,
+      pendingType: pending.type,
+      pendingPriority: pending.priority,
+      status: draft.status,
+      run: runId,
+    }))
+  // Two-phase so a failed field write never makes a value of the AI's look
+  // like a person's: first record what the AI owns now and what it is about to
+  // write, then write, then record the outcome.
+  await save(
+    { type: ownedAfter(current.type, ai.type, null), priority: ownedAfter(current.priority, ai.priority, null) },
+    { type, priority },
+  )
   if (type) await setType(number, type)
   if (priority) await setPriority(number, priority)
+  await save(
+    { type: ownedAfter(current.type, ai.type, type), priority: ownedAfter(current.priority, ai.priority, priority) },
+    { type: null, priority: null },
+  )
   await syncIssue(number)
 }
 
