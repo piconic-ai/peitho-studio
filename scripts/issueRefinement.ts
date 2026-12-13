@@ -99,21 +99,29 @@ export interface Section {
   content: string
 }
 
-/** `line` without its HTML comment parts, and whether a comment is still open after it. */
-export function stripComments(open: boolean, line: string): { text: string; open: boolean } {
+const INLINE_TOKEN = /`[^`\n]*`|<!--/
+
+/**
+ * The one place that reads a line's inline syntax: returns the visible prose
+ * of `line` (without HTML comments or inline code) and whether an HTML
+ * comment is still open after it. Outside a comment, a code span is literal,
+ * so a `<!--` inside one opens nothing; inside a comment, backticks are
+ * literal and only `-->` ends it.
+ */
+export function visibleInline(open: boolean, line: string): { text: string; open: boolean } {
   if (open) {
     const close = line.indexOf('-->')
-    return close < 0 ? { text: '', open: true } : stripComments(false, line.slice(close + 3))
+    return close < 0 ? { text: '', open: true } : visibleInline(false, line.slice(close + 3))
   }
-  const start = line.indexOf('<!--')
-  if (start < 0) return { text: line, open: false }
-  const rest = stripComments(true, line.slice(start + 4))
-  return { text: line.slice(0, start) + rest.text, open: rest.open }
+  const token = INLINE_TOKEN.exec(line)
+  if (!token) return { text: line, open: false }
+  const rest = visibleInline(token[0] === '<!--', line.slice(token.index + token[0].length))
+  return { text: line.slice(0, token.index) + rest.text, open: rest.open }
 }
 
-/** Whether an HTML comment is still open after `line`, ignoring markers in inline code. */
+/** Whether an HTML comment is still open after `line`. */
 export function commentOpenAfter(open: boolean, line: string): boolean {
-  return stripComments(open, line.replace(INLINE_CODE, '')).open
+  return visibleInline(open, line).open
 }
 
 interface ScanState {
@@ -277,7 +285,7 @@ export function proseOnly(markdown: string): string {
     }
     fence = comment ? null : nextFence(null, line)
     if (fence) continue
-    const visible = stripComments(comment, line.replace(INLINE_CODE, ''))
+    const visible = visibleInline(comment, line)
     comment = visible.open
     lines.push(visible.text)
   }

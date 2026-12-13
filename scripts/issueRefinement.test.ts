@@ -114,6 +114,10 @@ describe('parseSections', () => {
     expect(titles('```html\n<!-- open\n```\n## Shown\n<!-- c -->\n')).toEqual(['Shown'])
   })
 
+  test('adversarial: backticks inside an HTML comment do not hide its closer', () => {
+    expect(titles('<!--\n`-->`\n## Shown\n')).toEqual(['Shown'])
+  })
+
   test('adversarial: a fence inside an HTML comment is part of the comment', () => {
     expect(titles('<!--\n```\n-->\n## Shown\n')).toEqual(['Shown'])
   })
@@ -144,6 +148,8 @@ describe('commentOpenAfter', () => {
     expect(commentOpenAfter(false, '<!-- a --> <!-- b')).toBe(true)
     expect(commentOpenAfter(true, 'a --> <!-- b --> c')).toBe(false)
     expect(commentOpenAfter(false, '`<!--`')).toBe(false)
+    expect(commentOpenAfter(true, '`-->`')).toBe(false)
+    expect(commentOpenAfter(false, '`a` <!-- `b')).toBe(true)
     expect(commentOpenAfter(false, '')).toBe(false)
   })
 })
@@ -307,6 +313,8 @@ describe('linkedIssueNumbers', () => {
     const body = ['```html', '<!-- example', '```', 'Refs #263', '<!-- checklist -->'].join('\n')
     expect(linkedIssueNumbers(body, repo)).toEqual([263])
     expect(linkedIssueNumbers('<!--\n```\n-->\nRefs #7', repo)).toEqual([7])
+    expect(linkedIssueNumbers('<!--\n`-->`\nRefs #8', repo)).toEqual([8])
+    expect(linkedIssueNumbers('`<!--` then Refs #9', repo)).toEqual([9])
   })
 
   test('adversarial: regex characters in the repository name are literal', () => {
