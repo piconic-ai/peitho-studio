@@ -30,7 +30,8 @@ merely contains it: `## テスト方針` alone cannot stand for both 方針 and 
 
 These do not count as content: whitespace, headings, HTML comments, and
 Issue Forms' `_No response_`. Lines inside code fences (closed per CommonMark:
-same character, at least as long) or `<details>` blocks are never headings,
+same character, at least as long), HTML comments or `<details>` blocks are
+never headings,
 though their text still counts as content of the section around them.
 `<details>` holds supplementary material, such as the original `todo/` file
 a migrated issue quotes.
@@ -58,7 +59,8 @@ An issue is in one of three states:
   raises no event, so the sweep (or a manual run) picks it up.
 - **gate**: on every PR, each issue the body links with a closing keyword
   (`Closes`/`Fixes`/`Resolves #N`) or `Refs`/`Part of #N`, as `#N` or as the
-  issue's URL, must be ready, or the check fails. A linked number that does
+  issue's URL, must be ready, or the check fails. References inside code or
+  HTML comments are examples, not links. A linked number that does
   not exist fails too; closed issues and PRs that link no issue pass. The
   issue is re-evaluated, not its label. After refining an issue, re-run the
   failed check. The gate runs the PR's own copy of the script, so it reminds
@@ -66,11 +68,12 @@ An issue is in one of three states:
 
 `.github/workflows/issue-refine.yml`: someone with write access comments
 `/refine` on an issue (optionally followed by instructions) and Pullfrog
-drafts the refined body, which a second job posts as a comment. Adopting the
-draft is up to a person. The drafting job's `GITHUB_TOKEN` only reads issues
-and the agent cannot push; Pullfrog's own GitHub access goes through its
-permission layer, so not editing the issue also rests on the instructions in
-`.github/pullfrog/refine-issue.md`.
+drafts the refined body, which a separate job posts as a comment. Adopting
+the draft is up to a person. The drafting job passes its read-only
+`GITHUB_TOKEN` to Pullfrog as `GH_TOKEN`, which the action then uses for git
+and for its GitHub tools instead of minting its own write-capable token, so
+GitHub rejects any write the agent attempts. The instructions it follows are
+in `.github/pullfrog/refine-issue.md`.
 
 The issue forms under `.github/ISSUE_TEMPLATE/` set the Type and produce the
 idea or bug-report form. A refined plan can be written straight into a blank
