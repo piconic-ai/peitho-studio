@@ -15,8 +15,9 @@ Every open issue needs:
 - **Type**: Bug, Feature or Task (the organization's Issue Types).
 - **Priority**: Urgent, High, Medium or Low (the organization's Priority
   issue field).
-- **A plan in one of these forms**, either in the refine workflow's plan
-  comment or in the issue body (the more refined of the two counts). A form matches when each of its headings
+- **A plan in one of these forms**, in the refine workflow's plan comment
+  once there is one (it may hold open questions even when the body looks
+  planned), otherwise in the issue body. A form matches when each of its headings
   (any level, `#` to `######`) is present and has content under it. A
   section's content runs to the next heading of the same or a higher level,
   so subsections (`### 自動チェック` under `## 受け入れ条件`) count.
@@ -69,8 +70,10 @@ An issue is in one of three states:
 - **Applying**: the post job keeps one plan comment per issue, starting with
   `<!-- issue-refinement-plan -->`, and updates it on later runs (a run older
   than the one that wrote the comment leaves it alone). A hidden line in it
-  records the status and which Type and Priority the AI owns. It sets a field
-  when the field is empty or still holds the AI's last value, so a value a
+  records the status and which Type and Priority the AI owns, saved before
+  the fields are written so a failed write cannot pass the AI's value off as
+  a person's. It sets a field when the field is empty or still holds a value
+  of the AI's, so a value a
   person changed is never overwritten. It cannot tell a person re-selecting
   the AI's own value apart from no change, and if the plan comment is
   deleted, the AI treats the current values as a person's and stops updating
