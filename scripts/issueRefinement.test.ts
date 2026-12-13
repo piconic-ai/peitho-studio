@@ -109,6 +109,15 @@ describe('parseSections', () => {
     expect(titles('`<!--` in code\n## Shown\n')).toEqual(['Shown'])
   })
 
+  test('adversarial: a comment marker inside a code fence does not hide later headings', () => {
+    expect(titles('~~~html <!--\nx\n~~~\n## Shown\n')).toEqual(['Shown'])
+    expect(titles('```html\n<!-- open\n```\n## Shown\n<!-- c -->\n')).toEqual(['Shown'])
+  })
+
+  test('adversarial: a fence inside an HTML comment is part of the comment', () => {
+    expect(titles('<!--\n```\n-->\n## Shown\n')).toEqual(['Shown'])
+  })
+
   test('adversarial: a plan hidden in an HTML comment is not refined', () => {
     expect(matchForm(`<!--\n${refinedBody}-->\n`)).toBeNull()
   })
@@ -292,6 +301,12 @@ describe('linkedIssueNumbers', () => {
       'Refs #6',
     ].join('\n')
     expect(linkedIssueNumbers(body, repo)).toEqual([6])
+  })
+
+  test('adversarial: a comment marker inside code does not swallow a real link', () => {
+    const body = ['```html', '<!-- example', '```', 'Refs #263', '<!-- checklist -->'].join('\n')
+    expect(linkedIssueNumbers(body, repo)).toEqual([263])
+    expect(linkedIssueNumbers('<!--\n```\n-->\nRefs #7', repo)).toEqual([7])
   })
 
   test('adversarial: regex characters in the repository name are literal', () => {

@@ -99,13 +99,21 @@ export interface Section {
   content: string
 }
 
-/** Whether an HTML comment is still open after `line`, given whether one was open before it. */
+/** `line` without its HTML comment parts, and whether a comment is still open after it. */
+export function stripComments(open: boolean, line: string): { text: string; open: boolean } {
+  if (open) {
+    const close = line.indexOf('-->')
+    return close < 0 ? { text: '', open: true } : stripComments(false, line.slice(close + 3))
+  }
+  const start = line.indexOf('<!--')
+  if (start < 0) return { text: line, open: false }
+  const rest = stripComments(true, line.slice(start + 4))
+  return { text: line.slice(0, start) + rest.text, open: rest.open }
+}
+
+/** Whether an HTML comment is still open after `line`, ignoring markers in inline code. */
 export function commentOpenAfter(open: boolean, line: string): boolean {
-  const text = line.replace(INLINE_CODE, '')
-  const start = open ? 0 : text.indexOf('<!--')
-  if (start < 0) return false
-  const close = text.indexOf('-->', open ? 0 : start + 4)
-  return close < 0 ? true : commentOpenAfter(false, text.slice(close + 3))
+  return stripComments(open, line.replace(INLINE_CODE, '')).open
 }
 
 interface ScanState {
@@ -116,15 +124,18 @@ interface ScanState {
 
 /** The heading `line` starts, if it counts as one: outside code fences, HTML comments and `<details>` blocks. */
 function scanLine(state: ScanState, line: string): RegExpExecArray | null {
+  // Fences first: comment markers inside code are literal text.
   if (state.fence) {
     state.fence = nextFence(state.fence, line)
     return null
   }
-  const inComment = state.comment
-  state.comment = commentOpenAfter(inComment, line)
-  if (inComment) return null
+  if (state.comment) {
+    state.comment = commentOpenAfter(true, line)
+    return null
+  }
   state.fence = nextFence(null, line)
   if (state.fence) return null
+  state.comment = commentOpenAfter(false, line)
   const heading = state.details === 0 ? HEADING.exec(line) : null
   state.details = Math.max(0, state.details + detailsDelta(line))
   return heading
@@ -257,10 +268,18 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 export function proseOnly(markdown: string): string {
   const lines: string[] = []
   let fence: Fence | null = null
-  for (const line of markdown.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)) {
-    const wasFenced = fence !== null
-    fence = nextFence(fence, line)
-    if (!wasFenced && fence === null) lines.push(line.replace(INLINE_CODE, ''))
+  let comment = false
+  for (const line of markdown.split(/\r?\n/)) {
+    // Fences first: comment markers inside code are literal text.
+    if (fence) {
+      fence = nextFence(fence, line)
+      continue
+    }
+    fence = comment ? null : nextFence(null, line)
+    if (fence) continue
+    const visible = stripComments(comment, line.replace(INLINE_CODE, ''))
+    comment = visible.open
+    lines.push(visible.text)
   }
   return lines.join('\n')
 }
