@@ -118,6 +118,11 @@ describe('parseSections', () => {
     expect(titles('<!--\n`-->`\n## Shown\n')).toEqual(['Shown'])
   })
 
+  test('adversarial: a <details> tag inside a comment or code span opens nothing', () => {
+    expect(titles('<!-- <details> -->\n## Shown\n')).toEqual(['Shown'])
+    expect(titles('Use ``<details>`` here\n## Shown\n')).toEqual(['Shown'])
+  })
+
   test('adversarial: a fence inside an HTML comment is part of the comment', () => {
     expect(titles('<!--\n```\n-->\n## Shown\n')).toEqual(['Shown'])
   })
@@ -315,6 +320,16 @@ describe('linkedIssueNumbers', () => {
     expect(linkedIssueNumbers('<!--\n```\n-->\nRefs #7', repo)).toEqual([7])
     expect(linkedIssueNumbers('<!--\n`-->`\nRefs #8', repo)).toEqual([8])
     expect(linkedIssueNumbers('`<!--` then Refs #9', repo)).toEqual([9])
+  })
+
+  test('adversarial: multi-backtick code spans hide the whole example', () => {
+    expect(linkedIssueNumbers('Write ``Refs #417`` or ```Closes #`1` ``` there', repo)).toEqual([])
+    expect(linkedIssueNumbers('`` a ` b `` Refs #5', repo)).toEqual([5])
+  })
+
+  test('adversarial: removed code never joins a keyword to a number', () => {
+    expect(linkedIssueNumbers('Refs `x` #419', repo)).toEqual([])
+    expect(linkedIssueNumbers('Refs\n```\ncode\n```\n#420', repo)).toEqual([])
   })
 
   test('adversarial: regex characters in the repository name are literal', () => {

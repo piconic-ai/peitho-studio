@@ -73,7 +73,6 @@ interface Fence {
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})\s*$/
 const HEADING = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/
-const INLINE_CODE = /`[^`\n]*`/g
 
 /** Code-fence state after `line`, per CommonMark: a fence closes on the same character, at least as long. */
 export function nextFence(fence: Fence | null, line: string): Fence | null {
@@ -85,9 +84,8 @@ export function nextFence(fence: Fence | null, line: string): Fence | null {
   return close && close[1]![0] === fence.char && close[1]!.length >= fence.length ? null : fence
 }
 
-/** How many `<details>` blocks `line` opens minus closes, ignoring inline code. */
-export function detailsDelta(line: string): number {
-  const text = line.replace(INLINE_CODE, '')
+/** How many `<details>` blocks visible text opens minus closes (pass text from visibleInline). */
+export function detailsDelta(text: string): number {
   const opened = text.match(/<details[\s>]/gi)?.length ?? 0
   const closed = text.match(/<\/details\s*>/gi)?.length ?? 0
   return opened - closed
@@ -99,12 +97,15 @@ export interface Section {
   content: string
 }
 
-const INLINE_TOKEN = /`[^`\n]*`|<!--/
+// A code span closes on a backtick run of the same length (CommonMark).
+const INLINE_TOKEN = /(`+)(?!`)(.*?[^`])\1(?!`)|<!--/
+// Left where code was removed so prose on either side never joins into one match.
+export const CODE_BOUNDARY = '\u0000'
 
 /**
  * The one place that reads a line's inline syntax: returns the visible prose
- * of `line` (without HTML comments or inline code) and whether an HTML
- * comment is still open after it. Outside a comment, a code span is literal,
+ * of `line` (HTML comments removed, each inline code span replaced by
+ * CODE_BOUNDARY) and whether an HTML comment is still open after it. Outside a comment, a code span is literal,
  * so a `<!--` inside one opens nothing; inside a comment, backticks are
  * literal and only `-->` ends it.
  */
@@ -115,8 +116,10 @@ export function visibleInline(open: boolean, line: string): { text: string; open
   }
   const token = INLINE_TOKEN.exec(line)
   if (!token) return { text: line, open: false }
-  const rest = visibleInline(token[0] === '<!--', line.slice(token.index + token[0].length))
-  return { text: line.slice(0, token.index) + rest.text, open: rest.open }
+  const isComment = token[0] === '<!--'
+  const rest = visibleInline(isComment, line.slice(token.index + token[0].length))
+  const replaced = isComment ? '' : CODE_BOUNDARY
+  return { text: line.slice(0, token.index) + replaced + rest.text, open: rest.open }
 }
 
 /** Whether an HTML comment is still open after `line`. */
@@ -143,9 +146,10 @@ function scanLine(state: ScanState, line: string): RegExpExecArray | null {
   }
   state.fence = nextFence(null, line)
   if (state.fence) return null
-  state.comment = commentOpenAfter(false, line)
+  const visible = visibleInline(false, line)
+  state.comment = visible.open
   const heading = state.details === 0 ? HEADING.exec(line) : null
-  state.details = Math.max(0, state.details + detailsDelta(line))
+  state.details = Math.max(0, state.details + detailsDelta(visible.text))
   return heading
 }
 
@@ -284,7 +288,10 @@ export function proseOnly(markdown: string): string {
       continue
     }
     fence = comment ? null : nextFence(null, line)
-    if (fence) continue
+    if (fence) {
+      lines.push(CODE_BOUNDARY)
+      continue
+    }
     const visible = visibleInline(comment, line)
     comment = visible.open
     lines.push(visible.text)
