@@ -13,7 +13,8 @@
 # since it may contain secret"; braces show as *** in the job log). Since that
 # check no longer applies, the draft job scans the draft for this job's token
 # and for credential-shaped strings before uploading, and the post job
-# deletes the artifact once the comment is up.
+# deletes the artifact once the comment is up (kept for a retry if posting
+# fails; it expires after a day).
 #
 # Only someone with write access can start it: the issue text is untrusted
 # input on this public repository. `author_association` is not used for that
@@ -129,8 +130,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
+      # Only after a successful post: a rerun of a failed post job reuses
+      # the draft job's artifact ID and needs the artifact to still exist.
       - name: Delete the draft artifact
-        if: ${{ always() }}
         run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
         env:
           GH_TOKEN: ${{ github.token }}
