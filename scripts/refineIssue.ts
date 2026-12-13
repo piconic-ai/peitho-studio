@@ -195,16 +195,36 @@ export function renderPlanComment(output: RefineOutput, issueAuthor: string, met
   ].join('\n')
 }
 
-const OUTPUT_LINE = /::pullfrog-output::([A-Za-z0-9+/=]+)\s*$/gm
+const OUTPUT_LINE = /::pullfrog-output::([A-Za-z0-9+/=]*)(\*\*\*)?\s*$/gm
+
+/** Base64 of a lone `}`: how a JSON object ends when its length leaves one byte over. */
+const CLOSING_BRACE_BASE64 = 'fQ=='
+
+const isJson = (text: string) => {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
+}
 
 /**
  * The agent's structured output, decoded from the last `::pullfrog-output::`
  * line Pullfrog writes to the job log (utils/runLifecycle.ts at the pinned
  * version). Reading it from the log lets a clean job pick it up, so nothing
  * of ours runs after the agent in the job the agent could have tampered with.
+ *
+ * Pullfrog registers each line of its multi-line CODEX_AUTH_JSON as a secret,
+ * a bare `}` included, and Actions also masks secrets' base64 forms. When the
+ * output's final `}` encodes alone, the line ends in `***` instead of `fQ==`;
+ * that tail is restored, and kept only if the result parses as JSON.
  */
 export function pullfrogOutputFromLog(log: string): string | null {
-  const matches = [...log.matchAll(OUTPUT_LINE)]
-  const last = matches.at(-1)
-  return last ? Buffer.from(last[1]!, 'base64').toString('utf8') : null
+  const last = [...log.matchAll(OUTPUT_LINE)].at(-1)
+  if (!last?.[1]) return null
+  const [, base64, masked] = last
+  if (!masked) return Buffer.from(base64, 'base64').toString('utf8')
+  const restored = Buffer.from(base64 + CLOSING_BRACE_BASE64, 'base64').toString('utf8')
+  return isJson(restored) ? restored : null
 }
