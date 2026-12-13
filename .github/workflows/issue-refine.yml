@@ -6,9 +6,14 @@
 # rejects any write the agent attempts; it returns the draft as structured
 # output and a separate job posts it. A human adopts the draft.
 #
-# The draft travels between the jobs as an artifact, not a job output:
-# Actions drops a job output that contains any masked value ("Skip output
-# 'result' since it may contain secret"), which emptied the first live draft.
+# The draft travels between the jobs as an artifact, not a job output.
+# Actions drops a job output that contains any masked value, and Pullfrog
+# masks each line of its multi-line CODEX_AUTH_JSON, including the bare `{`
+# and `}` lines, so every JSON result was dropped ("Skip output 'result'
+# since it may contain secret"; braces show as *** in the job log). Since that
+# check no longer applies, the draft job scans the draft for this job's token
+# and for credential-shaped strings before uploading, and the post job
+# deletes the artifact once the comment is up.
 #
 # Only someone with write access can start it: the issue text is untrusted
 # input on this public repository. `author_association` is not used for that
@@ -55,6 +60,8 @@ jobs:
       id-token: write
       contents: read
       issues: read
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,9 +94,20 @@ jobs:
           jq -er '.comment' <<<"$RESULT" >> "$RUNNER_TEMP/refine/draft.md"
         env:
           RESULT: ${{ steps.agent.outputs.result }}
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - name: Refuse a draft that looks like it carries a credential
+        run: |
+          draft="$RUNNER_TEMP/refine/draft.md"
+          shapes='gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.|-----BEGIN [A-Z ]*PRIVATE KEY-----|"(access|refresh|id)_token"'
+          if grep -qF -- "$JOB_TOKEN" "$draft" || grep -qE -- "$shapes" "$draft"; then
+            echo "::error::The draft contains something credential-shaped; not posting it."
+            exit 1
+          fi
+        env:
+          JOB_TOKEN: ${{ github.token }}
+      - id: upload
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: refine-draft
+          name: refine-draft-${{ github.run_attempt }}
           path: ${{ runner.temp }}/refine/draft.md
           if-no-files-found: error
           retention-days: 1
@@ -99,15 +117,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: read
+      actions: write
       issues: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: refine-draft
+          artifact-ids: ${{ needs.draft.outputs.artifact-id }}
           path: ${{ runner.temp }}/refine
       - name: Post the draft
-        run: gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/refine/draft.md"
+        run: gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$(find "$RUNNER_TEMP/refine" -name draft.md)"
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
+      - name: Delete the draft artifact
+        if: ${{ always() }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.draft.outputs.artifact-id }}
