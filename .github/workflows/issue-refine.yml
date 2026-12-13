@@ -1,139 +1,133 @@
-# `/refine` on an issue: Pullfrog drafts a refined plan and this workflow posts
-# it as a comment (docs/issue-refinement.md). The draft job's GITHUB_TOKEN can
-# only read, and it is handed to Pullfrog as GH_TOKEN: given one, the action
-# uses it for both git and its GitHub MCP tools instead of minting its own
-# installation token (which carries issues/pull_requests write). So GitHub
-# rejects any write the agent attempts; it returns the draft as structured
-# output and a separate job posts it. A human adopts the draft.
+# Refines issues automatically (docs/issue-refinement.md). Pullfrog reads the
+# issue, its comments and the code, then either writes a refined plan or, when
+# a decision is genuinely the humans', asks questions. The result goes into
+# one bot comment per issue (the plan comment); the issue body is never
+# edited. The AI also picks Type and Priority, which the post job applies
+# unless a person set the field.
 #
-# The draft travels between the jobs as an artifact, not a job output.
-# Actions drops a job output that contains any masked value, and Pullfrog
-# masks each line of its multi-line CODEX_AUTH_JSON, including the bare `{`
-# and `}` lines, so every JSON result was dropped ("Skip output 'result'
-# since it may contain secret"; braces show as *** in the job log). Since that
-# check no longer applies, the draft job scans the draft for this job's token
-# and for credential-shaped strings before uploading, and the post job
-# deletes the artifact once the comment is up (kept for a retry if posting
-# fails; it expires after a day).
+# When it runs (scripts/refineIssue.ts decideTrigger): an issue is opened,
+# reopened or has its body edited; the issue author or a writer replies while
+# the plan comment holds questions; a writer comments `/refine`;
+# or a manual run names an issue. Anyone's issue qualifies: this is a public
+# repository, so anyone can spend the Codex quota; narrow decideTrigger if
+# that gets abused.
 #
-# Only someone with write access can start it: the issue text is untrusted
-# input on this public repository. `author_association` is not used for that
-# check because a private org membership reports as CONTRIBUTOR.
-#
+# Untrusted issue text reaches the agent, so:
+# - The draft job's GITHUB_TOKEN can only read, and it is handed to Pullfrog
+#   as GH_TOKEN: given one, the action uses it for git and its GitHub MCP tools
+#   instead of minting its own write-capable installation token.
+# - Nothing of ours runs after the agent in the draft job. Pullfrog's shell
+#   sandbox hides .git, the workflow-command files and its credentials, but the
+#   workspace, home and tool caches stay writable, so a later step there could
+#   run code the agent planted while the job's OIDC token is available.
+# - The post job, on a fresh runner with a clean checkout, reads the agent's
+#   structured output from the draft job's log (Pullfrog prints it as a
+#   base64 `::pullfrog-output::` line), validates it against the schema
+#   (Type/Priority must be known values), refuses it if it contains this
+#   job's token or a credential-shaped string, defuses @mentions, and only
+#   then writes. A job output cannot carry it: Actions drops job outputs that
+#   contain a masked value, and Pullfrog masks each line of its multi-line
+#   CODEX_AUTH_JSON, bare `{` and `}` included.
+
 # Model access and cost follow pullfrog.yml (ChatGPT/Codex subscription,
 # injected by Pullfrog). Every `uses:` is pinned to a commit SHA; the trailing
 # comment records the tag it was at when pinned.
 name: issue-refine
 
 on:
+  issues:
+    types: [opened, reopened, edited]
   issue_comment:
     types: [created]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number to refine
+        required: true
 
 permissions:
   contents: read
 
 jobs:
-  authorize:
-    if: ${{ !github.event.issue.pull_request && startsWith(github.event.comment.body, '/refine') }}
+  decide:
+    # Cheap pre-filter; scripts/refineIssue.ts makes the real decision.
+    if: ${{ !github.event.issue.pull_request }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      issue: ${{ steps.decide.outputs.issue }}
     steps:
-      - name: Require write access
-        run: |
-          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)
-          case "$permission" in
-            admin|maintain|write) ;;
-            *) echo "::error::/refine needs write access ($ACTOR has $permission)"; exit 1 ;;
-          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - id: decide
+        run: bun scripts/refine-issue.ts decide
         env:
-          GH_TOKEN: ${{ github.token }}
-          ACTOR: ${{ github.event.comment.user.login }}
+          GITHUB_TOKEN: ${{ github.token }}
+          INPUT_ISSUE: ${{ inputs.issue }}
 
   draft:
-    needs: authorize
-    # Job-level and after authorize, so neither ordinary comments nor a
-    # reader's /refine can replace a maintainer's queued run.
+    needs: decide
+    if: ${{ needs.decide.outputs.run == 'true' }}
+    # One run per issue; a newer event (an edit, an answer) supersedes it.
     concurrency:
-      group: issue-refine-${{ github.event.issue.number }}
+      group: issue-refine-${{ needs.decide.outputs.issue }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       id-token: write
       contents: read
       issues: read
-    outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    # Keep the agent the last step of this job: see the header.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
-      - name: Draft the refinement
-        id: agent
+      - name: Refine
         uses: pullfrog/pullfrog@22442cbbe9039fe186e20f1fdf9206bb4a07e7cd # v0.1.69
         env:
           # Read-only: see the header. Without it, the action mints a token with write access.
           GH_TOKEN: ${{ github.token }}
         with:
           prompt: |
-            Follow .github/pullfrog/refine-issue.md for issue #${{ github.event.issue.number }} of ${{ github.repository }}.
-            The maintainer's `/refine` comment, which may add instructions after the command:
-
-            ${{ github.event.comment.body }}
+            Follow .github/pullfrog/refine-issue.md for issue #${{ needs.decide.outputs.issue }} of ${{ github.repository }}.
           model: openai/gpt-6.1-sol
           push: disabled
           timeout: 20m
           output_schema: >-
-            {"type":"object","required":["comment"],"additionalProperties":false,
-            "properties":{"comment":{"type":"string","minLength":1}}}
-      - name: Write the draft
-        run: |
-          mkdir -p "$RUNNER_TEMP/refine"
-          # A fixed first line keeps the draft from ever starting with the
-          # issue-refinement sync comment's marker.
-          printf '%s\n' '<!-- issue-refine-draft -->' > "$RUNNER_TEMP/refine/draft.md"
-          jq -er '.comment' <<<"$RESULT" >> "$RUNNER_TEMP/refine/draft.md"
-        env:
-          RESULT: ${{ steps.agent.outputs.result }}
-      - name: Refuse a draft that looks like it carries a credential
-        run: |
-          draft="$RUNNER_TEMP/refine/draft.md"
-          shapes='gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.|-----BEGIN [A-Z ]*PRIVATE KEY-----|"(access|refresh|id)_token"'
-          if grep -qF -- "$JOB_TOKEN" "$draft" || grep -qE -- "$shapes" "$draft"; then
-            echo "::error::The draft contains something credential-shaped; not posting it."
-            exit 1
-          fi
-        env:
-          JOB_TOKEN: ${{ github.token }}
-      - id: upload
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: refine-draft-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/refine/draft.md
-          if-no-files-found: error
-          retention-days: 1
+            {"type":"object","required":["status","comment","type","priority"],"additionalProperties":false,
+            "properties":{"status":{"enum":["refined","questions"]},"comment":{"type":"string","minLength":1},
+            "type":{"enum":["Bug","Feature","Task"]},"priority":{"enum":["Urgent","High","Medium","Low"]}}}
 
   post:
-    needs: draft
+    needs: [decide, draft]
+    # Serialize writes per issue so the stale-run check and the writes after it
+    # are not interleaved with another run's. Never cancel a post midway.
+    concurrency:
+      group: issue-refine-post-${{ needs.decide.outputs.issue }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: write
+      actions: read
+      contents: read
       issues: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          artifact-ids: ${{ needs.draft.outputs.artifact-id }}
-          path: ${{ runner.temp }}/refine
-      - name: Post the draft
-        run: gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$(find "$RUNNER_TEMP/refine" -name draft.md)"
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Vet and apply the draft
+        run: bun scripts/refine-issue.ts post "$ISSUE_NUMBER"
         env:
-          GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-      # Only after a successful post: a rerun of a failed post job reuses
-      # the draft job's artifact ID and needs the artifact to still exist.
-      - name: Delete the draft artifact
-        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.draft.outputs.artifact-id }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ needs.decide.outputs.issue }}
+          # The organization's Priority issue field; GITHUB_TOKEN cannot list org fields.
+          PRIORITY_FIELD_ID: "38064262"
