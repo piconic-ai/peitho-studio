@@ -1,0 +1,20 @@
+name: Task
+description: 機能追加でも不具合でもない作業（整備、調査、リファクタリングなど）
+type: Task
+body:
+  - type: markdown
+    attributes:
+      value: |
+        計画が固まっているなら、空の Issue で整理済みの形（目的・スコープと除外・調査結果・方針・レイヤー責務・テスト・受け入れ条件）で書いてください。まだ固まっていなければこのフォームで十分です（[docs/issue-refinement.md](https://github.com/piconic-ai/peitho-studio/blob/main/docs/issue-refinement.md)）。
+  - type: textarea
+    id: known
+    attributes:
+      label: 分かっていること
+    validations:
+      required: true
+  - type: textarea
+    id: questions
+    attributes:
+      label: 未解決の問い
+    validations:
+      required: true

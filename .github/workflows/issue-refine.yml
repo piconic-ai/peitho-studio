@@ -1,0 +1,100 @@
+# `/refine` on an issue: Pullfrog drafts a refined plan and this workflow posts
+# it as a comment (docs/issue-refinement.md). The draft job's GITHUB_TOKEN can
+# only read, and it is handed to Pullfrog as GH_TOKEN: given one, the action
+# uses it for both git and its GitHub MCP tools instead of minting its own
+# installation token (which carries issues/pull_requests write). So GitHub
+# rejects any write the agent attempts; it returns the draft as structured
+# output and a separate job posts it. A human adopts the draft.
+#
+# Only someone with write access can start it: the issue text is untrusted
+# input on this public repository. `author_association` is not used for that
+# check because a private org membership reports as CONTRIBUTOR.
+#
+# Model access and cost follow pullfrog.yml (ChatGPT/Codex subscription,
+# injected by Pullfrog). Every `uses:` is pinned to a commit SHA; the trailing
+# comment records the tag it was at when pinned.
+name: issue-refine
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  authorize:
+    if: ${{ !github.event.issue.pull_request && startsWith(github.event.comment.body, '/refine') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require write access
+        run: |
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)
+          case "$permission" in
+            admin|maintain|write) ;;
+            *) echo "::error::/refine needs write access ($ACTOR has $permission)"; exit 1 ;;
+          esac
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.event.comment.user.login }}
+
+  draft:
+    needs: authorize
+    # Job-level and after authorize, so neither ordinary comments nor a
+    # reader's /refine can replace a maintainer's queued run.
+    concurrency:
+      group: issue-refine-${{ github.event.issue.number }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      id-token: write
+      contents: read
+      issues: read
+    outputs:
+      result: ${{ steps.agent.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Draft the refinement
+        id: agent
+        uses: pullfrog/pullfrog@22442cbbe9039fe186e20f1fdf9206bb4a07e7cd # v0.1.69
+        env:
+          # Read-only: see the header. Without it, the action mints a token with write access.
+          GH_TOKEN: ${{ github.token }}
+        with:
+          prompt: |
+            Follow .github/pullfrog/refine-issue.md for issue #${{ github.event.issue.number }} of ${{ github.repository }}.
+            The maintainer's `/refine` comment, which may add instructions after the command:
+
+            ${{ github.event.comment.body }}
+          model: openai/gpt-6.1-sol
+          push: disabled
+          timeout: 20m
+          output_schema: >-
+            {"type":"object","required":["comment"],"additionalProperties":false,
+            "properties":{"comment":{"type":"string","minLength":1}}}
+
+  post:
+    needs: draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Post the draft
+        run: |
+          draft="$RUNNER_TEMP/refine-draft.md"
+          # A fixed first line keeps the draft from ever starting with the
+          # issue-refinement sync comment's marker.
+          printf '%s\n' '<!-- issue-refine-draft -->' > "$draft"
+          if ! jq -er '.comment' <<<"$RESULT" >> "$draft" 2>/dev/null; then
+            printf '%s\n' "$RESULT" >> "$draft"
+          fi
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$draft"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          RESULT: ${{ needs.draft.outputs.result }}

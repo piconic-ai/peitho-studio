@@ -1,0 +1,22 @@
+name: Feature
+description: 新しい機能や改善のアイデア
+type: Feature
+body:
+  - type: markdown
+    attributes:
+      value: |
+        アイデアの段階ではこの形で十分です。実装の前に整理します（[docs/issue-refinement.md](https://github.com/piconic-ai/peitho-studio/blob/main/docs/issue-refinement.md)）。
+  - type: textarea
+    id: known
+    attributes:
+      label: 分かっていること
+      description: 困っていること、やりたいこと、現状の挙動など。
+    validations:
+      required: true
+  - type: textarea
+    id: questions
+    attributes:
+      label: 未解決の問い
+      description: 決まっていないこと、確かめたいこと。
+    validations:
+      required: true
