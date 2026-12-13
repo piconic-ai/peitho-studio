@@ -75,6 +75,16 @@ export function readFrontmatterKey(source: string, key: string): string | null {
   return scalarOf(line.slice(line.indexOf(':') + 1))
 }
 
+/** The front-matter keys that choose where the deck's layouts, theme,
+ * grammars and fonts come from. */
+export const ASSET_KEYS = ['layouts', 'css', 'syntaxes', 'fonts'] as const
+
+/** Whether `after` sets any of `ASSET_KEYS` differently from `before` (added,
+ * removed or changed), as read from the front matter text. */
+export function assetSettingsChanged(before: string, after: string): boolean {
+  return ASSET_KEYS.some(key => readFrontmatterKey(before, key) !== readFrontmatterKey(after, key))
+}
+
 /** `source` with top-level key `key` set to `value`, written unquoted as
  * `key: value`. `null` removes the key, along with any indented lines under
  * it. Removing the last key removes the whole block: peitho-core refuses an

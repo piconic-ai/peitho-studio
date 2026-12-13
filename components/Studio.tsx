@@ -53,7 +53,7 @@ import { type EditorSession, type SelectionPlan, type SlideFields, opensSameSlid
 import { type SlideCommand, applyCommand, indexAfterCommand, needsTimeResync, selectionPlanFor, validate } from '../domain/slideCommands'
 import { type FrontmatterStep, type HistoryStep, type LayoutPinsStep, type PageNumbersStep, type SlideChange, type StepOutcome, type StructuralStep, type TextField, type TextStep, applyFrontmatterStep, applyLayoutPinsStep, applyPageNumbersStep, commandForStep, inverseFrontmatterStep, inverseLayoutPinsStep, inversePageNumbersStep, historyPinsLayout, layoutPinnedSlide, layoutPinsStepFor, inverseStep, pageNumbersStepFor, selectionForReplay, slideConfigOfText } from '../domain/editorHistory'
 import { type DeckSettingsState, frontmatterValueOf, pickChangesNothing, readDeckSettings, resolveDeckSettingPick, sameDeckSettings } from '../domain/deckSettings'
-import { PAGE_NUMBERS_KEY, pageNumbersShown, parsePageNumbersMode, readFrontmatterKey, setFrontmatterKey } from '../domain/frontmatter'
+import { assetSettingsChanged, PAGE_NUMBERS_KEY, pageNumbersShown, parsePageNumbersMode, readFrontmatterKey, setFrontmatterKey } from '../domain/frontmatter'
 import { arm, move, dropTarget, cancel } from '../domain/drag'
 import { indexOf as contextMenuIndexOf, positionOf as contextMenuPositionOf, isLayoutPickerOpen, menuItems as computeMenuItems, chooseLayout, commentClickOf, layoutFitOf } from '../domain/contextMenu'
 import { type LayoutVerdict } from '../domain/layoutFit'
@@ -2400,6 +2400,7 @@ export function Studio() {
   // up separately.
   async function refreshSource(preserveSelection: boolean, renderPayload?: RenderPayload): Promise<void> {
     const source = await deckIpc.readDeckSource()
+    const previousSource = editor.fullSource()
     // A deck read fresh from disk (a newly opened deck, an external edit)
     // may not match any position kept so far.
     forgetSlidePositions()
@@ -2410,6 +2411,13 @@ export function Studio() {
       render.markDiskRendered(source)
     }
     editor.setFullSource(source)
+    // `preview_layouts` resolves layouts and theme from the front matter,
+    // which the layout files' stamps don't cover: a cached picker would keep
+    // offering the previous folder's layouts.
+    if (assetSettingsChanged(previousSource, source) && ui.layoutPreviews() !== null) {
+      ui.setLayoutPreviews(null)
+      void loadLayoutPreviews()
+    }
     const ranges = splitSlides(source)
     editor.setSlideRanges(ranges)
     const nextIndex = clampFocusIndex(preserveSelection ? editor.selectedIndex() : null, ranges.length)
