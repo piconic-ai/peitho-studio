@@ -79,7 +79,13 @@ impl ServedState {
         } else {
             return Err(404);
         };
-        let bytes = std::fs::read(path).map_err(|_| 404u16)?;
+        // The extension check above sees only the requested name; a symlink
+        // named `a.ttf` may point at any file, so check what it resolves to.
+        let real = path.canonicalize().map_err(|_| 404u16)?;
+        if !real.file_name().and_then(|n| n.to_str()).is_some_and(is_font_file_name) {
+            return Err(404);
+        }
+        let bytes = std::fs::read(real).map_err(|_| 404u16)?;
         Ok((bytes, font_content_type(name)))
     }
 
@@ -464,6 +470,32 @@ mod tests {
         assert_eq!(respond(&state, "/fonts/linked.woff2"), Ok((b"linked".to_vec(), "font/woff2")));
         assert_eq!(respond(&state, "/fonts/..%2Flinked.woff2"), Err(404));
         assert_eq!(respond(&state, "//fonts//etc/passwd"), Err(404));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn respond_adversarial_a_font_named_symlink_cannot_expose_a_non_font_file() {
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("id_rsa"), b"key").unwrap();
+        // In-deck folder: symlinks are followed, but only to font files.
+        let deck = tempfile::tempdir().unwrap();
+        let fonts = deck.path().join("fonts");
+        std::fs::create_dir(&fonts).unwrap();
+        symlink(outside.path().join("id_rsa"), fonts.join("a.ttf")).unwrap();
+        let state = state_for(deck.path().to_path_buf(), HashMap::new());
+        state.lock().unwrap().fonts_source = Some(fonts);
+        assert_eq!(respond(&state, "/fonts/a.ttf"), Err(404));
+        // Folder outside the deck, link target inside the declared folder.
+        let shared = tempfile::tempdir().unwrap();
+        std::fs::create_dir(shared.path().join("keys")).unwrap();
+        std::fs::write(shared.path().join("keys/id_rsa"), b"key").unwrap();
+        symlink(shared.path().join("keys/id_rsa"), shared.path().join("b.ttf")).unwrap();
+        state.lock().unwrap().fonts_source = Some(shared.path().to_path_buf());
+        assert_eq!(respond(&state, "/fonts/b.ttf"), Err(404));
+        // A single explicit file that is a symlink to a non-font.
+        state.lock().unwrap().fonts_source = Some(shared.path().join("b.ttf"));
+        assert_eq!(respond(&state, "/fonts/b.ttf"), Err(404));
     }
 
     #[cfg(unix)]
