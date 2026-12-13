@@ -1,13 +1,12 @@
 # Checks that issues are refined enough to implement (docs/issue-refinement.md).
 #
-# - sync: on issue changes, a weekly sweep and manual runs, adds or removes the
-#   `needs-refinement` label and keeps one bot comment listing what is missing.
-#   No LLM runs here: anyone can open an issue on this public repository, so
-#   only plain parsing touches that input. Changing an issue's Priority field
-#   raises no `issues` event, hence the sweep. Runs are grouped per issue, not
-#   serialized: a queued run in a shared group would be replaced by the next
-#   one. If a sweep and an issue event race and both post the comment, the
-#   next sync of that issue deletes the extra one.
+# - sync: on issue changes, a weekly sweep and manual runs, sets or clears
+#   the `needs-refinement` label from the issue's Type, Priority and plan (the
+#   refine workflow's plan comment, or the body). It also deletes bot comments
+#   left by earlier versions. No LLM runs here; issue-refine.yml does the
+#   refining. Changing an issue's Priority field raises no `issues` event,
+#   hence the sweep. Runs are grouped per issue, not serialized: a queued run
+#   in a shared group would be replaced by the next one.
 # - gate: fails a PR whose body links (`Closes #N` / `Refs #N`) an issue that is
 #   not refined, re-evaluating the issue itself rather than trusting the label.
 #   Closed issues are skipped. It runs on PR events only; after refining the
