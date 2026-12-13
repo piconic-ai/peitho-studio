@@ -275,9 +275,8 @@ pub(super) fn render_parsed_with_images(
 /// heading, and every other slot may stay empty.
 pub fn takes_bare_heading(layout: &Layout) -> bool {
     let is_title = |slot: &SlotContract| slot.name.as_str() == "title";
-    let slots = layout.slots().values();
-    slots.clone().any(|slot| is_title(slot) && matches!(slot.accepts, Accepts::Inline | Accepts::Blocks) && slot.arity.allows(1))
-        && slots.filter(|slot| !is_title(slot)).all(|slot| slot.arity.allows(0))
+    layout.slots().values().any(|slot| is_title(slot) && matches!(slot.accepts, Accepts::Inline | Accepts::Blocks) && slot.arity.allows(1))
+        && layout.slots().values().filter(|slot| !is_title(slot)).all(|slot| slot.arity.allows(0))
 }
 
 /// The layout peitho-core's dispatch gives each slide of `parsed`, by slide
@@ -386,7 +385,7 @@ impl DraftImageResolver {
         let basename = Path::new(display_path).file_name().and_then(|n| n.to_str()).ok_or_else(|| {
             asset_error(format!("image path has no file name: {display_path}"), "write a deck-relative image path with a file name")
         })?;
-        let dist_rel = ResolvedImagePath::from_hashed_asset(&hash, basename)
+        let dist_rel = ResolvedImagePath::from_hashed_asset(basename, &bytes)
             .map_err(|message| asset_error(message, "keep generated image asset paths under assets/"))?;
         let asset = ResolvedImageAsset { source_abs, dist_rel };
         self.by_hash.insert(hash, asset.clone());

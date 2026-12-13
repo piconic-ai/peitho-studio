@@ -184,7 +184,7 @@ mod tests {
         let title = SlotName::new("title").unwrap();
         let titleless: Vec<&str> = STANDARD_LAYOUTS
             .iter()
-            .filter(|layout| !parse_layout(layout.name, layout.html).unwrap().slots().contains_key(&title))
+            .filter(|layout| parse_layout(layout.name, layout.html).unwrap().slots().get(&title).is_none())
             .map(|layout| layout.name)
             .collect();
         assert_eq!(titleless, ["caption", "blank"]);

@@ -20,7 +20,7 @@ const SAMPLE_SVG: &str = include_str!("builtin/preview-landscape.svg");
 pub fn render_preview(deck_path: &std::path::Path, layout: &Layout) -> Result<pipeline::RenderOutput, String> {
     use base64::Engine as _;
     let parsed = pipeline::parse_source(deck_path, &placeholder_source(layout))?;
-    let image_path = peitho_core::ResolvedImagePath::from_hashed_asset("0000000000000000", SAMPLE_IMAGE)?;
+    let image_path = peitho_core::ResolvedImagePath::from_hashed_asset(SAMPLE_IMAGE, SAMPLE_SVG.as_bytes())?;
     let mut output = pipeline::render_parsed_with_images(deck_path, parsed, |_| {
         Ok(peitho_core::ResolvedImageAsset { source_abs: SAMPLE_IMAGE.into(), dist_rel: image_path.clone() })
     })?;
