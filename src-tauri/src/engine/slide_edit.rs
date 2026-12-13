@@ -269,7 +269,7 @@ mod tests {
         for layout in builtin::STANDARD_LAYOUTS {
             let original = parse_layout(layout.name, layout.html).unwrap();
             let edited = editable_layouts(&Layouts::single(original.clone())).unwrap();
-            assert_eq!(edited.get(layout.name).unwrap().slots(), original.slots());
+            assert!(edited.get(layout.name).unwrap().slots().iter().eq(original.slots().iter()));
             assert_eq!(original.html(), layout.html);
         }
     }
