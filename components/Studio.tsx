@@ -2411,13 +2411,7 @@ export function Studio() {
       render.markDiskRendered(source)
     }
     editor.setFullSource(source)
-    // `preview_layouts` resolves layouts and theme from the front matter,
-    // which the layout files' stamps don't cover: a cached picker would keep
-    // offering the previous folder's layouts.
-    if (assetSettingsChanged(previousSource, source) && ui.layoutPreviews() !== null) {
-      ui.setLayoutPreviews(null)
-      void loadLayoutPreviews()
-    }
+    refreshPreviewsForSource(previousSource, source)
     const ranges = splitSlides(source)
     editor.setSlideRanges(ranges)
     const nextIndex = clampFocusIndex(preserveSelection ? editor.selectedIndex() : null, ranges.length)
@@ -3160,15 +3154,34 @@ export function Studio() {
     if (!await fetchLayoutPreviews()) ui.setLayoutPreviews([])
     layouts.bumpPreviewGeneration()
   }
+  // Bumped when the deck's asset settings change, so a fetch started under
+  // the old settings is dropped instead of filling the cache.
+  let layoutPreviewEpoch = 0
+  // `preview_layouts` resolves layouts and theme from the front matter,
+  // which the layout files' stamps don't cover: a cached picker would keep
+  // offering the previous folder's layouts. Called wherever the disk's
+  // source is adopted.
+  function refreshPreviewsForSource(previousSource: string, source: string): void {
+    if (!assetSettingsChanged(previousSource, source)) return
+    layoutPreviewEpoch += 1
+    if (ui.layoutPreviews() === null) return
+    ui.setLayoutPreviews(null)
+    void loadLayoutPreviews()
+  }
   // Fetches the layout previews into the cache; resolves whether it could.
+  // A response that the asset settings have outdated is fetched again.
   async function fetchLayoutPreviews(): Promise<boolean> {
-    try {
-      const payload = await deckIpc.previewLayouts()
-      ui.setLayoutPreviewCss(payload.css)
-      ui.setLayoutPreviews(payload.previews)
-      return true
-    } catch {
-      return false
+    while (true) {
+      const epoch = layoutPreviewEpoch
+      try {
+        const payload = await deckIpc.previewLayouts()
+        if (epoch !== layoutPreviewEpoch) continue
+        ui.setLayoutPreviewCss(payload.css)
+        ui.setLayoutPreviews(payload.previews)
+        return true
+      } catch {
+        return false
+      }
     }
   }
 
@@ -4035,7 +4048,9 @@ export function Studio() {
       if (!discard) {
         const ranges = splitSlides(source)
         forgetSlidePositions()
+        const previousSource = editor.fullSource()
         editor.setFullSource(source)
+        refreshPreviewsForSource(previousSource, source)
         editor.setSlideRanges(ranges)
         const i = editor.selectedIndex()
         if (i !== null && i < ranges.length) {
