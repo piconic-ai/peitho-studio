@@ -1,0 +1,72 @@
+# Checks that issues are refined enough to implement (docs/issue-refinement.md).
+#
+# - sync: on issue changes, a weekly sweep and manual runs, adds or removes the
+#   `needs-refinement` label and keeps one bot comment listing what is missing.
+#   No LLM runs here: anyone can open an issue on this public repository, so
+#   only plain parsing touches that input. Changing an issue's Priority field
+#   raises no `issues` event, hence the sweep.
+# - gate: fails a PR whose body links (`Closes #N` / `Refs #N`) an issue that is
+#   not refined, re-evaluating the issue itself rather than trusting the label.
+#   It runs on PR events only; after refining the issue, re-run the check.
+#
+# Every `uses:` is pinned to a commit SHA; the trailing comment records the
+# tag it was at when pinned.
+name: issue-refinement
+
+on:
+  issues:
+    types: [opened, edited, reopened, typed, untyped]
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+  schedule:
+    - cron: "0 0 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-refinement-${{ github.event.issue.number || github.event.pull_request.number || 'sweep' }}
+
+jobs:
+  sync:
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Sync one issue
+        if: ${{ github.event_name == 'issues' }}
+        run: bun scripts/check-issue-refinement.ts issue "$ISSUE_NUMBER"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+      - name: Sync every open issue
+        if: ${{ github.event_name != 'issues' }}
+        run: bun scripts/check-issue-refinement.ts sweep
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+  gate:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun scripts/check-issue-refinement.ts pr "$PR_NUMBER"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
