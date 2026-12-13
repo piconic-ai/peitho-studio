@@ -62,11 +62,9 @@ impl ServedState {
         }
         let source = self.fonts_source.as_ref().ok_or(404u16)?;
         let path = if source.is_dir() {
+            // `join` would replace the directory with an absolute name.
             if std::path::Path::new(name).is_absolute() { return Err(404); }
-            let root = source.canonicalize().map_err(|_| 404u16)?;
-            let path = root.join(name).canonicalize().map_err(|_| 404u16)?;
-            if !path.starts_with(root) { return Err(404); }
-            path
+            source.join(name)
         } else if source.file_name() == Some(std::ffi::OsStr::new(name)) {
             source.clone()
         } else {
@@ -428,6 +426,20 @@ mod tests {
             assert_eq!(respond(&state, "/fonts/../faces/other.woff2"), Err(404));
         }
         assert_eq!(respond(&state, "/fonts/other.woff2"), Err(404));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn respond_spec_a_fonts_directory_follows_symlinks_as_it_did_before_explicit_fonts() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("linked.woff2"), b"linked").unwrap();
+        let fonts = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path().join("linked.woff2"), fonts.path().join("linked.woff2")).unwrap();
+        let state = state_for(PathBuf::new(), HashMap::new());
+        state.lock().unwrap().fonts_source = Some(fonts.path().to_path_buf());
+        assert_eq!(respond(&state, "/fonts/linked.woff2"), Ok((b"linked".to_vec(), "font/woff2")));
+        assert_eq!(respond(&state, "/fonts/..%2Flinked.woff2"), Err(404));
+        assert_eq!(respond(&state, "//fonts//etc/passwd"), Err(404));
     }
 
     #[test]
