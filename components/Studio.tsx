@@ -3169,7 +3169,7 @@ export function Studio() {
     void loadLayoutPreviews()
   }
   // Fetches the layout previews into the cache; resolves whether it could.
-  // A response that the asset settings have outdated is fetched again.
+  // A response or failure that the asset settings have outdated is fetched again.
   async function fetchLayoutPreviews(): Promise<boolean> {
     while (true) {
       const epoch = layoutPreviewEpoch
@@ -3180,6 +3180,7 @@ export function Studio() {
         ui.setLayoutPreviews(payload.previews)
         return true
       } catch {
+        if (epoch !== layoutPreviewEpoch) continue
         return false
       }
     }
