@@ -1,17 +1,13 @@
-//! Deck-adjacent asset resolution (layouts/css/syntaxes/fonts), mirroring
-//! `peitho`'s own `asset_resolution.rs` + `load_highlighter`/`load_layouts`/
-//! `load_css` (crates/peitho/src/main.rs): a deck's frontmatter can point at
-//! an explicit path, otherwise a `<deck-dir>/{layouts,css,syntaxes,fonts}`
-//! convention directory is used if present, otherwise the built-in
-//! layout/theme. Frontmatter-explicit overrides are not implemented yet —
-//! only the convention-directory and built-in cases (the common ones; every
-//! `examples/*` deck in the peitho repo uses one of these two).
+//! Resolve explicit front-matter assets, deck-adjacent directories, then built-in defaults.
 
 use std::path::{Path, PathBuf};
 
 use peitho_core::highlight::Highlighter;
 use peitho_core::{parse_layout, CssFile, Layouts};
 
+use peitho_core::{AssetPath, ParsedFrontmatter};
+use peitho_core::error::{BuildError, ErrorKind};
+use super::pipeline::RenderError;
 use super::builtin;
 use super::default_highlighter;
 
@@ -37,9 +33,51 @@ pub struct ResolvedAssets {
     pub layouts: Layouts,
     pub css: Vec<CssFile>,
     pub highlighter: DeckHighlighter,
-    /// Present only when the deck has its own `fonts/` directory — served
-    /// alongside the built-in theme/KaTeX fonts (see `engine::serve`).
-    pub fonts_dir: Option<PathBuf>,
+    pub fonts_source: Option<PathBuf>,
+}
+
+enum AssetSource {
+    Explicit(PathBuf),
+    DeckAdjacent(PathBuf),
+    Builtin,
+}
+
+impl AssetSource {
+    fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Explicit(path) | Self::DeckAdjacent(path) => Some(path),
+            Self::Builtin => None,
+        }
+    }
+
+    fn files(&self, ext: &str) -> Result<Option<Vec<PathBuf>>, String> {
+        let Some(path) = self.path() else { return Ok(None) };
+        if path.is_file() {
+            return Ok(Some(vec![path.to_owned()]));
+        }
+        let files = collect_files(path, ext)?;
+        if files.is_empty() && matches!(self, Self::Explicit(_)) {
+            return Err(format!("no *.{ext} files in {}", path.display()));
+        }
+        Ok(Some(files))
+    }
+}
+
+fn asset_source(dir: &Path, fm: &ParsedFrontmatter, key: &str, value: Option<&AssetPath>) -> Result<AssetSource, BuildError> {
+    if let Some(value) = value {
+        let path = dir.join(value.as_path());
+        let exists = path.try_exists().map_err(|err| BuildError::new(ErrorKind::Parse, fm.key_line(key),
+            format!("{key} path could not be checked: {} ({err})", path.display()),
+            format!("check filesystem permissions for the {key}: value in the frontmatter")))?;
+        if !exists {
+            return Err(BuildError::new(ErrorKind::Parse, fm.key_line(key),
+                format!("{key} path does not exist: {}", path.display()),
+                format!("check the {key}: value in the frontmatter, or remove the key to use deck-adjacent {key}/")));
+        }
+        return Ok(AssetSource::Explicit(path));
+    }
+    let path = dir.join(key);
+    Ok(if path.is_dir() { AssetSource::DeckAdjacent(path) } else { AssetSource::Builtin })
 }
 
 fn collect_files(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, String> {
@@ -53,11 +91,10 @@ fn collect_files(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, String> {
     Ok(files)
 }
 
-pub fn resolve(deck_dir: &Path) -> Result<ResolvedAssets, String> {
-    let layouts_dir = deck_dir.join("layouts");
-    let layouts = if layouts_dir.is_dir() {
+fn load_layouts(source: AssetSource) -> Result<Layouts, String> {
+    let layouts = if let Some(files) = source.files("html")? {
         let mut layouts = Vec::new();
-        for file in collect_files(&layouts_dir, "html")? {
+        for file in files {
             let name = file
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -72,10 +109,13 @@ pub fn resolve(deck_dir: &Path) -> Result<ResolvedAssets, String> {
         Layouts::new(vec![layout]).map_err(|err| err.to_string())?
     };
 
-    let css_dir = deck_dir.join("css");
-    let css = if css_dir.is_dir() {
+    Ok(layouts)
+}
+
+fn load_css(source: AssetSource) -> Result<Vec<CssFile>, String> {
+    let css = if let Some(paths) = source.files("css")? {
         let mut files = Vec::new();
-        for file in collect_files(&css_dir, "css")? {
+        for file in paths {
             let name = file
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -87,16 +127,109 @@ pub fn resolve(deck_dir: &Path) -> Result<ResolvedAssets, String> {
         vec![CssFile { name: "base.css (built-in)".to_string(), content: builtin::BASE_CSS.to_string() }]
     };
 
-    let syntaxes_dir = deck_dir.join("syntaxes");
-    let highlighter = if syntaxes_dir.is_dir() {
-        let files = collect_files(&syntaxes_dir, "sublime-syntax")?;
-        DeckHighlighter::Custom(Highlighter::with_user_files(&files).map_err(|err| err.to_string())?)
-    } else {
-        DeckHighlighter::Shared(default_highlighter())
+    Ok(css)
+}
+
+pub fn resolve(deck_dir: &Path, fm: &ParsedFrontmatter) -> Result<ResolvedAssets, RenderError> {
+    let settings = fm.settings();
+    let source = |key, value| asset_source(deck_dir, fm, key, value);
+    let layouts = source("layouts", settings.layouts())?;
+    let css = source("css", settings.css())?;
+    let syntaxes = source("syntaxes", settings.syntaxes())?;
+    let fonts = source("fonts", settings.fonts())?;
+    let layouts = load_layouts(layouts)?;
+    let css = load_css(css)?;
+    let highlighter = match syntaxes.files("sublime-syntax")? {
+        Some(files) => DeckHighlighter::Custom(Highlighter::with_user_files(&files)?),
+        None => DeckHighlighter::Shared(default_highlighter()),
     };
+    if let AssetSource::Explicit(path) = &fonts {
+        if path.is_symlink() || !(path.is_dir() || path.is_file()) {
+            return Err(format!("unsupported fonts: source {}", path.display()).into());
+        }
+    }
+    Ok(ResolvedAssets { layouts, css, highlighter, fonts_source: fonts.path().map(Path::to_owned) })
+}
 
-    let fonts_dir = deck_dir.join("fonts");
-    let fonts_dir = fonts_dir.is_dir().then_some(fonts_dir);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{layout_preview, pipeline};
+    use std::fs;
 
-    Ok(ResolvedAssets { layouts, css, highlighter, fonts_dir })
+    fn settings(key_values: &str) -> ParsedFrontmatter {
+        peitho_core::parse_frontmatter(&format!("---\n{key_values}\n---\n# Intro\n")).unwrap()
+    }
+
+    #[test]
+    fn css_defaults_to_builtin_then_uses_adjacent_files_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let fm = peitho_core::parse_frontmatter("").unwrap();
+        assert_eq!(resolve(dir.path(), &fm).unwrap().css[0].content, builtin::BASE_CSS);
+        let css = dir.path().join("css");
+        fs::create_dir(&css).unwrap();
+        assert!(resolve(dir.path(), &fm).unwrap().css.is_empty());
+        for name in ["b.css", "z.txt", "a.css"] {
+            fs::write(css.join(name), name).unwrap();
+        }
+        let files = resolve(dir.path(), &fm).unwrap().css;
+        assert_eq!(files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["a.css", "b.css"]);
+    }
+
+    #[test]
+    fn absolute_css_file_wins_over_adjacent_css_regardless_of_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("css")).unwrap();
+        let file = dir.path().join("theme.txt");
+        let rule = ".peitho-slide { background: #eef5ff; }";
+        fs::write(&file, rule).unwrap();
+        let source = format!("---\ncss: {}\n---\n# Intro\n", file.display());
+        let output = pipeline::render_source(&dir.path().join("deck.md"), &source).unwrap();
+        assert!(output.css.contains(rule));
+        assert!(!output.css.contains("theme-fonts/Inter-Regular.woff2"));
+    }
+
+    #[test]
+    fn missing_paths_preserve_key_line_and_help() {
+        let dir = tempfile::tempdir().unwrap();
+        for key in ["css", "layouts", "syntaxes", "fonts"] {
+            fs::create_dir(dir.path().join(key)).unwrap();
+            let fm = settings(&format!("lang: ja\n{key}: absent"));
+            let err = resolve(dir.path(), &fm).err().unwrap().into_payload();
+            assert_eq!(err.kind, "Parse");
+            assert_eq!(err.line, Some(3));
+            assert!(err.message.contains(&format!("{key} path does not exist:")));
+            assert!(err.help.contains(&format!("deck-adjacent {key}/")));
+        }
+    }
+
+    #[test]
+    fn explicit_dot_directory_requires_matching_files_and_empty_path_is_invalid() {
+        let dir = tempfile::tempdir().unwrap();
+        let fm = settings("css: .");
+        let err = resolve(dir.path(), &fm).err().unwrap().to_string();
+        assert!(err.contains("no *.css files"));
+        fs::write(dir.path().join("deck.css"), "/* local */").unwrap();
+        assert_eq!(resolve(dir.path(), &fm).unwrap().css[0].name, "deck.css");
+        assert!(peitho_core::parse_frontmatter("---\ncss: ''\n---\n# Intro").is_err());
+    }
+
+    #[test]
+    fn deck_and_picker_use_external_layout_theme_and_custom_grammar() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::write(shared.join("conference.html"), builtin::LAYOUT_HTML).unwrap();
+        fs::write(shared.join("theme.css"), ".peitho-slide { color: teal; }").unwrap();
+        fs::write(shared.join("demo.sublime-syntax"), "name: Demo\nfile_extensions: [demo257]\nscope: source.demo\ncontexts:\n  main: []\n").unwrap();
+        let path = dir.path().join("deck.md");
+        let source = "---\nlayouts: shared\ncss: shared\nsyntaxes: shared\n---\n# Intro\n\n```demo257\ntest\n```\n";
+        let parsed = pipeline::parse_source(&path, source).unwrap();
+        let layout = parsed.assets.layouts.iter().next().unwrap();
+        let preview = layout_preview::render_preview(&path, layout, &parsed.assets).unwrap();
+        assert!(preview.fragments.contains_key(layout_preview::PREVIEW_KEY));
+        assert!(preview.css.contains("color: teal"));
+        let deck = pipeline::render_parsed(&path, parsed).unwrap();
+        assert!(deck.slide_layouts.values().any(|name| name == "conference"));
+    }
 }

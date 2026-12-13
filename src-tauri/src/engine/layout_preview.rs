@@ -17,11 +17,13 @@ const SAMPLE_SVG: &str = include_str!("builtin/preview-landscape.svg");
 
 /// Render sample images entirely in memory; previews never write sample
 /// files into the user's deck or change its live asset server.
-pub fn render_preview(deck_path: &std::path::Path, layout: &Layout) -> Result<pipeline::RenderOutput, String> {
+pub fn render_preview(deck_path: &std::path::Path, layout: &Layout, assets: &super::assets::ResolvedAssets) -> Result<pipeline::RenderOutput, String> {
     use base64::Engine as _;
-    let parsed = pipeline::parse_source(deck_path, &placeholder_source(layout))?;
+    let source = placeholder_source(layout);
+    let fm = peitho_core::parse_frontmatter(&source).map_err(|err| err.to_string())?;
+    let parsed = pipeline::parse_with_assets(deck_path, &source, fm, assets)?;
     let image_path = peitho_core::ResolvedImagePath::from_hashed_asset(SAMPLE_IMAGE, SAMPLE_SVG.as_bytes())?;
-    let mut output = pipeline::render_parsed_with_images(deck_path, parsed, |_| {
+    let mut output = pipeline::render_parsed_with_images(deck_path, parsed, assets, |_| {
         Ok(peitho_core::ResolvedImageAsset { source_abs: SAMPLE_IMAGE.into(), dist_rel: image_path.clone() })
     })?;
     let data_uri = format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(SAMPLE_SVG));
@@ -204,7 +206,8 @@ mod tests {
         layouts.push(("title-body-image", builtin::IMAGE_LAYOUT_HTML));
         let (_dir, deck_path) = deck_with(&layouts, builtin::BASE_CSS);
         let layout = parse_layout("title-body-image", builtin::IMAGE_LAYOUT_HTML).unwrap();
-        let output = render_preview(&deck_path, &layout).unwrap();
+        let assets = super::super::assets::resolve(deck_path.parent().unwrap(), &peitho_core::parse_frontmatter("").unwrap()).unwrap();
+        let output = render_preview(&deck_path, &layout, &assets).unwrap();
         let fragment = &output.fragments[PREVIEW_KEY];
         assert!(fragment.contains("src=\"data:image/svg+xml;base64,"), "{fragment}");
         assert!(fragment.contains("alt=\"Mountain landscape\""), "{fragment}");

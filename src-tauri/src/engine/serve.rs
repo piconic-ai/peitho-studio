@@ -35,7 +35,7 @@ struct ServedState {
     /// The hash in the path is the file's own, so an entry never goes
     /// stale; the map lives as long as the deck window.
     draft_assets: HashMap<String, PathBuf>,
-    fonts_dir: Option<PathBuf>,
+    fonts_source: Option<PathBuf>,
     deck_dir: PathBuf,
 }
 
@@ -60,8 +60,19 @@ impl ServedState {
         if name.contains("..") {
             return Err(404);
         }
-        let dir = self.fonts_dir.as_ref().ok_or(404u16)?;
-        let bytes = std::fs::read(dir.join(name)).map_err(|_| 404u16)?;
+        let source = self.fonts_source.as_ref().ok_or(404u16)?;
+        let path = if source.is_dir() {
+            if std::path::Path::new(name).is_absolute() { return Err(404); }
+            let root = source.canonicalize().map_err(|_| 404u16)?;
+            let path = root.join(name).canonicalize().map_err(|_| 404u16)?;
+            if !path.starts_with(root) { return Err(404); }
+            path
+        } else if source.file_name() == Some(std::ffi::OsStr::new(name)) {
+            source.clone()
+        } else {
+            return Err(404);
+        };
+        let bytes = std::fs::read(path).map_err(|_| 404u16)?;
         Ok((bytes, font_content_type(name)))
     }
 
@@ -179,7 +190,7 @@ impl AssetServer {
             state.css = output.css.clone();
             state.has_math = output.has_math;
             state.image_assets = output.image_assets.clone();
-            state.fonts_dir = output.fonts_dir.clone();
+            state.fonts_source = output.fonts_source.clone();
             state.deck_dir = output.deck_dir.clone();
         }
     }
@@ -402,11 +413,29 @@ mod tests {
     }
 
     #[test]
+    fn explicit_font_file_exposes_only_its_name_and_directory_serves_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("faces");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("custom.woff2"), b"font").unwrap();
+        std::fs::write(folder.join("other.woff2"), b"other").unwrap();
+        let state = state_for(PathBuf::new(), HashMap::new());
+        for value in ["faces", "faces/custom.woff2"] {
+            let source = format!("---\nfonts: {value}\n---\n# Intro\n");
+            let output = crate::engine::pipeline::render_source(&dir.path().join("deck.md"), &source).unwrap();
+            state.lock().unwrap().fonts_source = output.fonts_source;
+            assert_eq!(respond(&state, "/fonts/custom.woff2"), Ok((b"font".to_vec(), "font/woff2")));
+            assert_eq!(respond(&state, "/fonts/../faces/other.woff2"), Err(404));
+        }
+        assert_eq!(respond(&state, "/fonts/other.woff2"), Err(404));
+    }
+
+    #[test]
     fn respond_spec_local_fonts_preserve_query_mime_and_literal_dot_rejection() {
         let dir = tempfile::tempdir().unwrap();
         let state = state_for(PathBuf::new(), HashMap::new());
         assert_eq!(respond(&state, "/fonts/local.woff2"), Err(404));
-        state.lock().unwrap().fonts_dir = Some(dir.path().to_path_buf());
+        state.lock().unwrap().fonts_source = Some(dir.path().to_path_buf());
         for (name, mime) in [("local.woff2", "font/woff2"), ("local.woff", "font/woff"), ("local.ttf", "application/octet-stream")] {
             std::fs::write(dir.path().join(name), b"font bytes").unwrap();
             assert_eq!(respond(&state, &format!("///fonts/{name}?v=1")), Ok((b"font bytes".to_vec(), mime)));
@@ -561,7 +590,7 @@ mod tests {
             css: String::new(),
             has_math: false,
             image_assets: HashMap::new(),
-            fonts_dir: None,
+            fonts_source: None,
             deck_dir: dir.path().to_path_buf(),
         });
         let addr = server.base_url.trim_start_matches("http://").trim_end_matches('/').to_string();
@@ -678,7 +707,7 @@ mod tests {
             css: String::new(),
             has_math: false,
             image_assets: HashMap::new(),
-            fonts_dir: None,
+            fonts_source: None,
             deck_dir: dir.path().to_path_buf(),
         });
         let addr = server.base_url.trim_start_matches("http://").trim_end_matches('/').to_string();
@@ -719,7 +748,7 @@ mod tests {
             css: String::new(),
             has_math: false,
             image_assets: HashMap::new(),
-            fonts_dir: None,
+            fonts_source: None,
             deck_dir: dir.path().to_path_buf(),
         });
         let addr = server.base_url.trim_start_matches("http://").trim_end_matches('/').to_string();

@@ -1578,7 +1578,7 @@ mod tests {
     fn given_a_layout_with_its_css_when_left_out_then_its_layout_and_css_file_go_and_the_rest_stay() {
         let (dir, _deck_path) = standard_deck(PINNED);
         std::fs::write(dir.path().join("css/title-body-extra.css"), ".peitho-slide {}\n").unwrap();
-        let assets = crate::engine::assets::resolve(dir.path()).unwrap();
+        let assets = crate::engine::assets::resolve(dir.path(), &peitho_core::parse_frontmatter("").unwrap()).unwrap();
         let next = without_layout(&assets.layouts, "title-body").unwrap();
 
         let without = assets_without_layout(assets, next, "title-body");
@@ -1595,7 +1595,7 @@ mod tests {
     #[test]
     fn adversarial_a_layout_without_css_or_a_deck_on_the_built_in_theme_loses_no_css_file() {
         let (dir, _deck_path) = deck_with(&[("cover", COVER), ("statement", STATEMENT)], "# A\n");
-        let assets = crate::engine::assets::resolve(dir.path()).unwrap();
+        let assets = crate::engine::assets::resolve(dir.path(), &peitho_core::parse_frontmatter("").unwrap()).unwrap();
         let before: Vec<String> = assets.css.iter().map(|file| file.name.clone()).collect();
         let next = without_layout(&assets.layouts, "cover").unwrap();
 

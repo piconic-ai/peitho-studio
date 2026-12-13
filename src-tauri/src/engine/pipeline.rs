@@ -42,8 +42,8 @@ pub struct RenderOutput {
     /// `assets/<hash>-<name>` (as referenced from `css`/fragment HTML) ->
     /// absolute source path on disk, for `engine::serve` to read from.
     pub image_assets: HashMap<String, PathBuf>,
-    /// Present only when the deck has its own `fonts/` directory.
-    pub fonts_dir: Option<PathBuf>,
+    /// Regular font file or directory exposed under `fonts/`.
+    pub fonts_source: Option<PathBuf>,
     /// The deck's own directory — `engine::serve` falls back to reading
     /// `deck_dir/assets/<name>` directly for a request `image_assets`
     /// doesn't recognize (e.g. a module chunk a layout's own script
@@ -146,7 +146,7 @@ impl std::fmt::Display for RenderError {
 impl std::error::Error for RenderError {}
 
 /// A deck source parsed up to (not including) layout dispatch, plus the
-/// deck-adjacent assets the parse resolved — the shared first half of
+/// assets the parse resolved — the shared first half of
 /// `render_source` and `engine::layout_fit`, which needs the parsed slides
 /// and the deck's layouts but none of the rendering after them.
 pub struct ParsedSource {
@@ -165,10 +165,14 @@ pub fn parse_source(deck_path: &Path, source: &str) -> Result<ParsedSource, Rend
     let deck_dir = deck_dir_of(deck_path);
 
     let frontmatter = parse_frontmatter(source)?;
+    let assets = assets::resolve(deck_dir, &frontmatter)?;
+    let deck = parse_with_assets(deck_path, source, frontmatter, &assets)?;
+    Ok(ParsedSource { deck, assets })
+}
+
+pub(super) fn parse_with_assets(deck_path: &Path, source: &str, frontmatter: peitho_core::ParsedFrontmatter, assets: &ResolvedAssets) -> Result<Deck<Parsed>, RenderError> {
+    let deck_dir = deck_dir_of(deck_path);
     let expanded = peitho_core::include::expand_includes(source, frontmatter.body_start(), deck_path)?;
-
-    let assets = assets::resolve(deck_dir)?;
-
     let code_images_cache_dir = deck_dir.join(peitho_core::CODE_IMAGES_CACHE_DIR);
     let embeds_cache_dir = deck_dir.join(peitho_core::EMBEDS_CACHE_DIR);
 
@@ -184,7 +188,7 @@ pub fn parse_source(deck_path: &Path, source: &str) -> Result<ParsedSource, Rend
         &embeds_cache_dir,
     )?;
 
-    Ok(ParsedSource { deck, assets })
+    Ok(deck)
 }
 
 pub fn render_source(deck_path: &Path, source: &str) -> Result<RenderOutput, RenderError> {
@@ -198,20 +202,21 @@ pub fn render_source(deck_path: &Path, source: &str) -> Result<RenderOutput, Ren
 /// removing any file.
 pub fn render_parsed(deck_path: &Path, parsed_source: ParsedSource) -> Result<RenderOutput, RenderError> {
     let mut resolver = DraftImageResolver::new(deck_dir_of(deck_path));
-    render_parsed_with_images(deck_path, parsed_source, |request| resolver.resolve(request))
+    render_parsed_with_images(deck_path, parsed_source.deck, &parsed_source.assets, |request| resolver.resolve(request))
 }
 
 /// Use an alternate Markdown image resolver for synthetic layout examples.
 /// Layout HTML assets still resolve against the real deck directory.
 pub(super) fn render_parsed_with_images(
     deck_path: &Path,
-    parsed_source: ParsedSource,
+    parsed: Deck<Parsed>,
+    assets: &ResolvedAssets,
     resolve_image: impl FnMut(ImageRequest<'_>) -> peitho_core::Result<ResolvedImageAsset>,
 ) -> Result<RenderOutput, RenderError> {
     let deck_dir = deck_dir_of(deck_path);
 
-    let ParsedSource { deck: parsed, assets: ResolvedAssets { layouts, css: css_files, highlighter, fonts_dir } } = parsed_source;
-    let layouts = super::slide_edit::editable_layouts(&layouts)?;
+    let ResolvedAssets { layouts, css: css_files, highlighter, fonts_source } = assets;
+    let layouts = super::slide_edit::editable_layouts(layouts)?;
     let highlighter = highlighter.get();
 
     let slide_layouts = slide_layouts(&parsed, &layouts);
@@ -220,7 +225,7 @@ pub(super) fn render_parsed_with_images(
     let checked = check_deck(mapped)?;
 
     let theme_css = build_theme_css(
-        &css_files,
+        css_files,
         &checked.override_keys(),
         &layouts.slot_classes(),
         &layouts.root_classes(),
@@ -265,7 +270,7 @@ pub(super) fn render_parsed_with_images(
         css,
         has_math,
         image_assets,
-        fonts_dir,
+        fonts_source: fonts_source.clone(),
         deck_dir: deck_dir.to_path_buf(),
     })
 }
@@ -409,6 +414,25 @@ fn short_sha256_hex(bytes: &[u8], hex_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frontmatter_css_loads_sibling_theme() {
+        // Given a deck with only a sibling theme.
+        let root = tempfile::tempdir().unwrap();
+        let deck = root.path().join("deck/deck.md");
+        let theme = root.path().join("theme/css");
+        std::fs::create_dir(deck.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&theme).unwrap();
+        let rule = ".peitho-slide { background: #eef5ff; }";
+        std::fs::write(theme.join("theme.css"), rule).unwrap();
+        let source = "---\ncss: ../theme/css\n---\n# Intro\n";
+        std::fs::write(&deck, source).unwrap();
+
+        let output = render_source(&deck, source).unwrap();
+
+        assert!(output.css.contains(rule));
+        assert!(!output.css.contains(super::super::builtin::BASE_CSS.trim()));
+    }
 
     #[test]
     fn render_source_spec_renders_a_real_example_deck() {
