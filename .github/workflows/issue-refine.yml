@@ -6,6 +6,10 @@
 # rejects any write the agent attempts; it returns the draft as structured
 # output and a separate job posts it. A human adopts the draft.
 #
+# The draft travels between the jobs as an artifact, not a job output:
+# Actions drops a job output that contains any masked value ("Skip output
+# 'result' since it may contain secret"), which emptied the first live draft.
+#
 # Only someone with write access can start it: the issue text is untrusted
 # input on this public repository. `author_association` is not used for that
 # check because a private org membership reports as CONTRIBUTOR.
@@ -51,8 +55,6 @@ jobs:
       id-token: write
       contents: read
       issues: read
-    outputs:
-      result: ${{ steps.agent.outputs.result }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,25 +78,36 @@ jobs:
           output_schema: >-
             {"type":"object","required":["comment"],"additionalProperties":false,
             "properties":{"comment":{"type":"string","minLength":1}}}
+      - name: Write the draft
+        run: |
+          mkdir -p "$RUNNER_TEMP/refine"
+          # A fixed first line keeps the draft from ever starting with the
+          # issue-refinement sync comment's marker.
+          printf '%s\n' '<!-- issue-refine-draft -->' > "$RUNNER_TEMP/refine/draft.md"
+          jq -er '.comment' <<<"$RESULT" >> "$RUNNER_TEMP/refine/draft.md"
+        env:
+          RESULT: ${{ steps.agent.outputs.result }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: refine-draft
+          path: ${{ runner.temp }}/refine/draft.md
+          if-no-files-found: error
+          retention-days: 1
 
   post:
     needs: draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       issues: write
     steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: refine-draft
+          path: ${{ runner.temp }}/refine
       - name: Post the draft
-        run: |
-          draft="$RUNNER_TEMP/refine-draft.md"
-          # A fixed first line keeps the draft from ever starting with the
-          # issue-refinement sync comment's marker.
-          printf '%s\n' '<!-- issue-refine-draft -->' > "$draft"
-          if ! jq -er '.comment' <<<"$RESULT" >> "$draft" 2>/dev/null; then
-            printf '%s\n' "$RESULT" >> "$draft"
-          fi
-          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$draft"
+        run: gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/refine/draft.md"
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
-          RESULT: ${{ needs.draft.outputs.result }}
