@@ -78,7 +78,8 @@ export async function listComments(number: number): Promise<Comment[]> {
   return paginate<Comment>(`/issues/${number}/comments`)
 }
 
-export const findPlan = (comments: Comment[]) => comments.find(comment => isOurs(comment, PLAN_MARKER)) ?? null
+/** The newest plan comment (comments come oldest first). */
+export const findPlan = (comments: Comment[]) => comments.filter(comment => isOurs(comment, PLAN_MARKER)).at(-1) ?? null
 
 export function evaluate(issue: Issue, plan: Comment | null): Evaluation {
   return evaluateIssue({
@@ -112,11 +113,11 @@ async function syncLabel(issue: Issue, wanted: boolean): Promise<void> {
   if (!wanted && has) await api('DELETE', `/issues/${issue.number}/labels/${NEEDS_REFINEMENT_LABEL}`)
 }
 
-/** Removes bot comments of earlier versions and any duplicate plan comment. */
+/** Removes bot comments of earlier versions and all but the newest plan comment. */
 async function deleteStaleComments(comments: Comment[]): Promise<void> {
   const plans = comments.filter(comment => isOurs(comment, PLAN_MARKER))
   const legacy = comments.filter(comment => LEGACY_MARKERS.some(marker => isOurs(comment, marker)))
-  for (const comment of [...plans.slice(1), ...legacy]) {
+  for (const comment of [...plans.slice(0, -1), ...legacy]) {
     await api('DELETE', `/issues/comments/${comment.id}`)
   }
 }
@@ -164,4 +165,28 @@ export async function setPriority(number: number, priority: string): Promise<voi
 export async function upsertPlan(number: number, plan: Comment | null, body: string): Promise<void> {
   if (plan) await api('PATCH', `/issues/comments/${plan.id}`, { body })
   else await api('POST', `/issues/${number}/comments`, { body })
+}
+
+interface Job {
+  id: number
+  name: string
+  conclusion: string | null
+}
+
+/**
+ * The log of this run's latest successful job named `name`. Retries briefly:
+ * a job's log can lag its completion.
+ */
+export async function successfulJobLog(runId: string, name: string): Promise<string> {
+  const { jobs } = await api<{ jobs: Job[] }>('GET', `/actions/runs/${runId}/jobs?filter=all&per_page=100`)
+  const job = jobs.filter(j => j.name === name && j.conclusion === 'success').at(-1)
+  if (!job) throw new Error(`No successful ${name} job in run ${runId}`)
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetch(`https://api.github.com/repos/${repo}/actions/jobs/${job.id}/logs`, {
+      headers: { Authorization: `Bearer ${token}`, 'X-GitHub-Api-Version': '2022-11-28' },
+    })
+    if (response.ok) return response.text()
+    if (attempt >= 5) throw new Error(`Job ${job.id} log: ${response.status}`)
+    await Bun.sleep(attempt * 3000)
+  }
 }
