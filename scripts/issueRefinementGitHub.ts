@@ -162,9 +162,10 @@ export async function setPriority(number: number, priority: string): Promise<voi
   })
 }
 
-export async function upsertPlan(number: number, plan: Comment | null, body: string): Promise<void> {
-  if (plan) await api('PATCH', `/issues/comments/${plan.id}`, { body })
-  else await api('POST', `/issues/${number}/comments`, { body })
+/** Updates the plan comment, or creates it; returns the comment so later saves update the same one. */
+export async function upsertPlan(number: number, plan: Comment | null, body: string): Promise<Comment> {
+  if (plan) return api<Comment>('PATCH', `/issues/comments/${plan.id}`, { body })
+  return api<Comment>('POST', `/issues/${number}/comments`, { body })
 }
 
 interface Job {

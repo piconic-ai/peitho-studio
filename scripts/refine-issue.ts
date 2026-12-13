@@ -98,7 +98,7 @@ async function runPost(numberArg: string | undefined): Promise<void> {
   const draft = await vettedDraft(runId)
   const issue = await fetchIssue(number)
   if (!issue || issue.pull_request || issue.state !== 'open') return console.log(`#${number}: not an open issue`)
-  const plan = findPlan(await listComments(number))
+  let plan = findPlan(await listComments(number))
   const meta = metaFrom(plan?.body ?? null)
   if (isStaleRun(meta, runId)) return console.log(`#${number}: run ${meta.run} already wrote a newer plan`)
   const current = { type: issue.type?.name ?? null, priority: priorityFrom(issue.issue_field_values) }
@@ -106,14 +106,10 @@ async function runPost(numberArg: string | undefined): Promise<void> {
   const type = fieldToApply(current.type, ai.type, draft.type)
   const priority = fieldToApply(current.priority, ai.priority, draft.priority)
   const author = issue.user?.login ?? 'author'
-  const save = (owned: { type: string | null; priority: string | null }, pending: typeof owned) =>
-    upsertPlan(number, plan, renderPlanComment(draft, author, {
-      ...owned,
-      pendingType: pending.type,
-      pendingPriority: pending.priority,
-      status: draft.status,
-      run: runId,
-    }))
+  const save = async (owned: { type: string | null; priority: string | null }, pending: typeof owned) => {
+    const meta = { ...owned, pendingType: pending.type, pendingPriority: pending.priority, status: draft.status, run: runId }
+    plan = await upsertPlan(number, plan, renderPlanComment(draft, author, meta))
+  }
   // Two-phase so a failed field write never makes a value of the AI's look
   // like a person's: first record what the AI owns now and what it is about to
   // write, then write, then record the outcome.
