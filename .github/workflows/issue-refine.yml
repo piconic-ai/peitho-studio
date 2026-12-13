@@ -1,0 +1,74 @@
+# `/refine` on an issue: Pullfrog drafts a refined plan and this workflow posts
+# it as a comment (docs/issue-refinement.md). The agent is read-only
+# (`push: disabled`, structured output) and never edits the issue, its labels,
+# Type or Priority; a human adopts the draft.
+#
+# Only someone with write access can start it: the issue text is untrusted
+# input on this public repository. `author_association` is not used for that
+# check because a private org membership reports as CONTRIBUTOR.
+#
+# Model access and cost follow pullfrog.yml (ChatGPT/Codex subscription,
+# injected by Pullfrog). Every `uses:` is pinned to a commit SHA; the trailing
+# comment records the tag it was at when pinned.
+name: issue-refine
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-refine-${{ github.event.issue.number }}
+
+jobs:
+  refine:
+    if: ${{ !github.event.issue.pull_request && startsWith(github.event.comment.body, '/refine') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      id-token: write
+      contents: read
+      issues: write
+    steps:
+      - name: Require write access
+        run: |
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)
+          case "$permission" in
+            admin|maintain|write) ;;
+            *) echo "::error::/refine needs write access ($ACTOR has $permission)"; exit 1 ;;
+          esac
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.event.comment.user.login }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Draft the refinement
+        id: agent
+        uses: pullfrog/pullfrog@22442cbbe9039fe186e20f1fdf9206bb4a07e7cd # v0.1.69
+        with:
+          prompt: |
+            Follow .github/pullfrog/refine-issue.md for issue #${{ github.event.issue.number }} of ${{ github.repository }}.
+            The maintainer's `/refine` comment, which may add instructions after the command:
+
+            ${{ github.event.comment.body }}
+          model: openai/gpt-6.1-sol
+          push: disabled
+          timeout: 20m
+          output_schema: >-
+            {"type":"object","required":["comment"],"additionalProperties":false,
+            "properties":{"comment":{"type":"string","minLength":1}}}
+      - name: Post the draft
+        run: |
+          draft="$RUNNER_TEMP/refine-draft.md"
+          if ! jq -er '.comment' <<<"$RESULT" > "$draft" 2>/dev/null; then
+            printf '%s\n' "$RESULT" > "$draft"
+          fi
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$draft"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          RESULT: ${{ steps.agent.outputs.result }}
