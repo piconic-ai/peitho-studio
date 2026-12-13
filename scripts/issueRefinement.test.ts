@@ -7,8 +7,6 @@ import {
   matchForm,
   parseSections,
   priorityFrom,
-  renderStickyComment,
-  STICKY_MARKER,
 } from './issueRefinement'
 
 const refinedBody = `## 目的
@@ -53,7 +51,7 @@ const bugFormBody = `### 現象
 _No response_
 `
 
-const ready = { type: 'Feature', priority: 'Medium' }
+const ready = { type: 'Feature', priority: 'Medium', plan: null }
 
 const titles = (body: string) => parseSections(body).map(section => section.title)
 const contentOf = (body: string, title: string) => parseSections(body).find(s => s.title === title)?.content.trim()
@@ -222,47 +220,36 @@ describe('evaluateIssue', () => {
 
   test('spec: idea and bug-report forms are unrefined, not violations', () => {
     expect(evaluateIssue({ ...ready, body: ideaBody }).status).toBe('unrefined')
-    expect(evaluateIssue({ type: 'Bug', priority: 'High', body: bugFormBody }).status).toBe('unrefined')
+    expect(evaluateIssue({ type: 'Bug', priority: 'High', body: bugFormBody, plan: null }).status).toBe('unrefined')
   })
 
   test('adversarial: missing type and priority are each reported even on a refined body', () => {
-    const result = evaluateIssue({ type: null, priority: null, body: refinedBody })
+    const result = evaluateIssue({ type: null, priority: null, body: refinedBody, plan: null })
     expect(result.status).toBe('violation')
     expect(result.form).toBe('refined')
     expect(result.problems).toHaveLength(2)
   })
 
   test('adversarial: unknown type or priority names count as unset', () => {
-    const result = evaluateIssue({ type: 'Epic', priority: 'P0', body: refinedBody })
+    const result = evaluateIssue({ type: 'Epic', priority: 'P0', body: refinedBody, plan: null })
     expect(result.problems.map(p => p.slice(0, 4))).toEqual(['Type', 'Prio'])
   })
 
-  test('adversarial: null body lists every refined heading as missing', () => {
+  test('adversarial: no plan anywhere is a violation', () => {
     const result = evaluateIssue({ ...ready, body: null })
     expect(result.status).toBe('violation')
-    expect(result.problems[0]).toContain('目的、スコープと除外、調査結果、方針、レイヤー責務、テスト、受け入れ条件')
-  })
-})
-
-describe('renderStickyComment', () => {
-  const url = 'https://example.test/rules'
-
-  test('spec: every state starts with the marker so the comment can be found again', () => {
-    for (const body of [refinedBody, ideaBody, '']) {
-      const comment = renderStickyComment(evaluateIssue({ ...ready, body }), url)
-      expect(comment.startsWith(STICKY_MARKER)).toBe(true)
-    }
+    expect(result.problems[0]).toContain('計画がありません')
   })
 
-  test('spec: violations list each problem and link the rules', () => {
-    const comment = renderStickyComment(evaluateIssue({ type: null, priority: null, body: '' }), url)
-    expect(comment.match(/^- /gm)).toHaveLength(3)
-    expect(comment).toContain(url)
-    expect(comment).toContain('/refine')
+  test('spec: a refined plan comment makes a free-form report ready, leaving the body alone', () => {
+    const report = '- 上に動かない\n- 下に変に動く\n'
+    expect(evaluateIssue({ ...ready, body: report, plan: refinedBody }).status).toBe('ready')
+    expect(evaluateIssue({ ...ready, body: report, plan: ideaBody }).status).toBe('unrefined')
   })
 
-  test('spec: unrefined names its stage', () => {
-    expect(renderStickyComment(evaluateIssue({ ...ready, body: ideaBody }), url)).toContain('未整理のアイデア')
+  test('adversarial: the more refined of plan and body wins', () => {
+    expect(evaluateIssue({ ...ready, body: refinedBody, plan: ideaBody }).status).toBe('ready')
+    expect(evaluateIssue({ ...ready, body: ideaBody, plan: '' }).status).toBe('unrefined')
   })
 })
 

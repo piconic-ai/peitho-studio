@@ -1,16 +1,21 @@
 // Pure rules for deciding whether an issue is refined enough to implement.
-// The GitHub I/O lives in check-issue-refinement.ts; the rules themselves are
+// The GitHub I/O lives in issueRefinementGitHub.ts; the rules themselves are
 // described for humans in docs/issue-refinement.md.
 
 export const ISSUE_TYPES = ['Bug', 'Feature', 'Task'] as const
 export const PRIORITIES = ['Urgent', 'High', 'Medium', 'Low'] as const
 export const NEEDS_REFINEMENT_LABEL = 'needs-refinement'
-export const STICKY_MARKER = '<!-- issue-refinement -->'
+/** First line of the plan comment the refine workflow keeps on each issue. */
+export const PLAN_MARKER = '<!-- issue-refinement-plan -->'
+/** Markers of bot comments from earlier versions, deleted on sync. */
+export const LEGACY_MARKERS = ['<!-- issue-refinement -->', '<!-- issue-refine-draft -->'] as const
 
 export interface IssueFacts {
   type: string | null
   priority: string | null
   body: string | null
+  /** The plan comment's body, if the refine workflow has posted one. */
+  plan: string | null
 }
 
 export type IssueStatus = 'ready' | 'unrefined' | 'violation'
@@ -227,49 +232,25 @@ function metadataProblems(facts: IssueFacts): string[] {
   return problems
 }
 
-function bodyProblem(body: string): string {
-  const refined = BODY_FORMS[0]!
-  const missing = missingSections(parseSections(body), refined)
-  return `本文が受け入れ形のどれにも当てはまりません。整理済みにするには次の見出しが足りません: ${missing.join('、')}。まだ整理できない場合は「分かっていること」と「未解決の問い」の見出しで未整理のアイデアとして書いてください。`
+/**
+ * The form of whichever text is most refined: the plan comment or the body.
+ * A refined form wins over an earlier-stage one, and the plan over the body.
+ */
+export function bestForm(texts: Array<string | null>): BodyForm | null {
+  const forms = texts.map(text => (text ? matchForm(text) : null))
+  return forms.find(form => form?.ready) ?? forms.find(form => form !== null) ?? null
+}
+
+function formProblem(): string {
+  return '計画がありません。Issue の本文にも計画コメントにも、受け入れ形（docs/issue-refinement.md）に当てはまる見出しがありません。'
 }
 
 export function evaluateIssue(facts: IssueFacts): Evaluation {
-  const body = facts.body ?? ''
-  const form = matchForm(body)
+  const form = bestForm([facts.plan, facts.body])
   const problems = metadataProblems(facts)
-  if (!form) problems.push(bodyProblem(body))
+  if (!form) problems.push(formProblem())
   if (problems.length > 0) return { status: 'violation', form: form?.name ?? null, problems }
   return { status: form!.ready ? 'ready' : 'unrefined', form: form!.name, problems: [] }
-}
-
-function formTitle(name: Evaluation['form']): string {
-  return BODY_FORMS.find(form => form.name === name)?.title ?? ''
-}
-
-/** Body of the single bot comment kept on each issue. */
-export function renderStickyComment(evaluation: Evaluation, rulesUrl: string): string {
-  const footer = [
-    '',
-    `ルールは [docs/issue-refinement.md](${rulesUrl}) にあります。`,
-    'メンテナが `/refine` とコメントすると、Pullfrog が整理案をコメントします（本文は書き換えません）。',
-  ]
-  if (evaluation.status === 'ready') {
-    return [STICKY_MARKER, '✅ この Issue は整理済みです。'].join('\n')
-  }
-  if (evaluation.status === 'unrefined') {
-    return [
-      STICKY_MARKER,
-      `📝 この Issue は「${formTitle(evaluation.form)}」の段階です。実装に着手する前に、整理済みの形（目的・スコープと除外・調査結果・方針・レイヤー責務・テスト・受け入れ条件）にしてください。`,
-      ...footer,
-    ].join('\n')
-  }
-  return [
-    STICKY_MARKER,
-    '⚠️ この Issue はリファインメントのルールを満たしていません。',
-    '',
-    ...evaluation.problems.map(problem => `- ${problem}`),
-    ...footer,
-  ].join('\n')
 }
 
 const KEYWORD = String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|part of)\b:?\s+`
