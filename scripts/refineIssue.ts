@@ -14,7 +14,8 @@ export interface TriggerFacts {
   isPullRequest: boolean
   issueOpen: boolean
   issueAuthor: string
-  needsRefinement: boolean
+  /** The plan comment holds questions, so a reply may answer them. */
+  awaitingAnswers: boolean
   comment: { body: string; author: string; isBot: boolean } | null
   commenterCanWrite: boolean
 }
@@ -41,7 +42,7 @@ function decideComment(facts: TriggerFacts): TriggerDecision {
     return facts.commenterCanWrite ? run('/refine by a writer') : skip('/refine needs write access')
   }
   const answerer = comment.author === facts.issueAuthor || facts.commenterCanWrite
-  if (facts.needsRefinement && answerer) return run('reply while the issue awaits answers')
+  if (facts.awaitingAnswers && answerer) return run('reply while the plan comment awaits answers')
   return skip('ordinary comment')
 }
 
@@ -103,25 +104,39 @@ export function credentialProblem(text: string, secrets: Array<string | undefine
   return shape ? `contains something shaped like a ${shape[0]}` : null
 }
 
-export interface AppliedFields {
+/** What the plan comment records about itself, in a hidden line. */
+export interface PlanMeta {
+  /** The Type and Priority the AI owns: values it set that nobody has changed since. */
   type: string | null
   priority: string | null
+  status: RefineOutput['status'] | null
+  /** The workflow run that wrote the comment; an older run must not overwrite it. */
+  run: number | null
 }
 
-const APPLIED_PREFIX = '<!-- issue-refinement-applied '
-const APPLIED = /^<!-- issue-refinement-applied (\{[^\n]*?\}) -->$/m
+const NO_META: PlanMeta = { type: null, priority: null, status: null, run: null }
+const META_PREFIX = '<!-- issue-refinement-meta '
+const META = /^<!-- issue-refinement-meta (\{[^\n]*?\}) -->$/m
 
-/** The Type and Priority the AI last applied, recorded in its plan comment. */
-export function appliedFrom(planComment: string | null): AppliedFields {
-  const match = planComment ? APPLIED.exec(planComment) : null
-  if (!match) return { type: null, priority: null }
+const text = (v: unknown) => (typeof v === 'string' ? v : null)
+
+/** Reads the plan comment's hidden metadata; anything malformed reads as none. */
+export function metaFrom(planComment: string | null): PlanMeta {
+  const match = planComment ? META.exec(planComment) : null
+  if (!match) return NO_META
   try {
     const value = JSON.parse(match[1]!) as Record<string, unknown>
-    const text = (v: unknown) => (typeof v === 'string' ? v : null)
-    return { type: text(value.type), priority: text(value.priority) }
+    const status = value.status === 'refined' || value.status === 'questions' ? value.status : null
+    const run = typeof value.run === 'number' && Number.isSafeInteger(value.run) ? value.run : null
+    return { type: text(value.type), priority: text(value.priority), status, run }
   } catch {
-    return { type: null, priority: null }
+    return NO_META
   }
+}
+
+/** Whether a run may write over the plan comment that `existing` describes. */
+export function isStaleRun(existing: PlanMeta, run: number): boolean {
+  return existing.run !== null && existing.run > run
 }
 
 /**
@@ -134,20 +149,48 @@ export function fieldToApply(current: string | null, lastApplied: string | null,
   return null
 }
 
-/** Body of the plan comment. `applied` records what the AI owns now. */
-export function renderPlanComment(output: RefineOutput, issueAuthor: string, applied: AppliedFields): string {
+/**
+ * Defuses @mentions in the agent's text, which issue authors can steer: a
+ * zero-width space after `@` stops GitHub from notifying anyone.
+ */
+export function neutralizeMentions(markdown: string): string {
+  return markdown.replace(/@(?=[A-Za-z0-9])/g, '@\u200b')
+}
+
+/** Whether the AI owns a field after this run: it just wrote it, or it still holds the AI's last value. */
+export function ownedAfter(current: string | null, lastApplied: string | null, written: string | null): string | null {
+  if (written !== null) return written
+  return current !== null && current === lastApplied ? current : null
+}
+
+/** Body of the plan comment. `meta.type`/`meta.priority` record what the AI owns now. */
+export function renderPlanComment(output: RefineOutput, issueAuthor: string, meta: PlanMeta): string {
   const intro =
     output.status === 'questions'
       ? `@${issueAuthor} 整理を進めるために、次の点を教えてください。返信すると自動で整理し直します。`
       : 'AI による整理です（自動）。Issue の本文は書き換えていません。前提が違う場合は本文を編集すると整理し直します。'
   return [
     PLAN_MARKER,
-    `${APPLIED_PREFIX}${JSON.stringify(applied)} -->`,
+    `${META_PREFIX}${JSON.stringify({ ...meta, status: output.status })} -->`,
     intro,
     '',
-    output.comment,
+    neutralizeMentions(output.comment),
     '',
     '---',
     `Type: ${output.type} / Priority: ${output.priority}（AI の判断。人が設定・変更した値は上書きしません）`,
   ].join('\n')
+}
+
+const OUTPUT_LINE = /::pullfrog-output::([A-Za-z0-9+/=]+)\s*$/gm
+
+/**
+ * The agent's structured output, decoded from the last `::pullfrog-output::`
+ * line Pullfrog writes to the job log (utils/runLifecycle.ts at the pinned
+ * version). Reading it from the log lets a clean job pick it up, so nothing
+ * of ours runs after the agent in the job the agent could have tampered with.
+ */
+export function pullfrogOutputFromLog(log: string): string | null {
+  const matches = [...log.matchAll(OUTPUT_LINE)]
+  const last = matches.at(-1)
+  return last ? Buffer.from(last[1]!, 'base64').toString('utf8') : null
 }

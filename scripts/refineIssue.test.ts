@@ -1,11 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import { PLAN_MARKER } from './issueRefinement'
 import {
-  appliedFrom,
   credentialProblem,
   decideTrigger,
   fieldToApply,
+  isStaleRun,
+  metaFrom,
+  neutralizeMentions,
+  ownedAfter,
   parseRefineOutput,
+  pullfrogOutputFromLog,
   renderPlanComment,
   type RefineOutput,
   type TriggerFacts,
@@ -18,7 +22,7 @@ const base: TriggerFacts = {
   isPullRequest: false,
   issueOpen: true,
   issueAuthor: 'reporter',
-  needsRefinement: false,
+  awaitingAnswers: false,
   comment: null,
   commenterCanWrite: false,
 }
@@ -33,7 +37,7 @@ describe('decideTrigger', () => {
   })
 
   test('spec: a reply from the author or a writer runs while answers are awaited', () => {
-    const awaiting = { ...base, event: 'issue_comment', action: 'created', needsRefinement: true }
+    const awaiting = { ...base, event: 'issue_comment', action: 'created', awaitingAnswers: true }
     expect(decideTrigger({ ...awaiting, comment: comment('答えです', 'reporter') }).run).toBe(true)
     expect(decideTrigger({ ...awaiting, comment: comment('答えです'), commenterCanWrite: true }).run).toBe(true)
   })
@@ -51,10 +55,10 @@ describe('decideTrigger', () => {
   })
 
   test('adversarial: bots, bystanders and replies on refined issues do not run', () => {
-    const awaiting = { ...base, event: 'issue_comment', action: 'created', needsRefinement: true }
+    const awaiting = { ...base, event: 'issue_comment', action: 'created', awaitingAnswers: true }
     expect(decideTrigger({ ...awaiting, comment: comment('/refine', 'pullfrog[bot]', true), commenterCanWrite: true }).run).toBe(false)
     expect(decideTrigger({ ...awaiting, comment: comment('私も困ってます') }).run).toBe(false)
-    expect(decideTrigger({ ...awaiting, needsRefinement: false, comment: comment('追記', 'reporter') }).run).toBe(false)
+    expect(decideTrigger({ ...awaiting, awaitingAnswers: false, comment: comment('追記', 'reporter') }).run).toBe(false)
     expect(decideTrigger({ ...awaiting, action: 'edited', comment: comment('答え', 'reporter') }).run).toBe(false)
     expect(decideTrigger({ ...awaiting, comment: null }).run).toBe(false)
   })
@@ -127,25 +131,91 @@ describe('fieldToApply', () => {
   })
 })
 
-describe('renderPlanComment and appliedFrom', () => {
-  const output: RefineOutput = { status: 'refined', comment: '## 目的\nx', type: 'Bug', priority: 'High' }
-
-  test('spec: the comment starts with the marker and records what the AI applied', () => {
-    const body = renderPlanComment(output, 'reporter', { type: 'Bug', priority: null })
-    expect(body.startsWith(`${PLAN_MARKER}\n`)).toBe(true)
-    expect(body).toContain('## 目的\nx')
-    expect(appliedFrom(body)).toEqual({ type: 'Bug', priority: null })
+describe('ownedAfter', () => {
+  test('spec: the AI owns what it wrote, or its unchanged earlier value', () => {
+    expect(ownedAfter(null, null, 'High')).toBe('High')
+    expect(ownedAfter('Low', 'Low', null)).toBe('Low')
   })
 
-  test('spec: questions mention the author', () => {
-    const body = renderPlanComment({ ...output, status: 'questions' }, 'reporter', { type: null, priority: null })
+  test('adversarial: a person’s value, or an empty field, is not the AI’s', () => {
+    expect(ownedAfter('Urgent', 'Low', null)).toBeNull()
+    expect(ownedAfter('High', null, null)).toBeNull()
+    expect(ownedAfter(null, 'Low', null)).toBeNull()
+  })
+})
+
+describe('renderPlanComment and metaFrom', () => {
+  const output: RefineOutput = { status: 'refined', comment: '## 目的\nx', type: 'Bug', priority: 'High' }
+  const meta = { type: 'Bug', priority: null, status: null, run: 42 }
+
+  test('spec: the comment starts with the marker and records ownership, status and run', () => {
+    const body = renderPlanComment(output, 'reporter', meta)
+    expect(body.startsWith(`${PLAN_MARKER}\n`)).toBe(true)
+    expect(body).toContain('## 目的\nx')
+    expect(metaFrom(body)).toEqual({ type: 'Bug', priority: null, status: 'refined', run: 42 })
+  })
+
+  test('spec: questions mention the author and are recorded as such', () => {
+    const body = renderPlanComment({ ...output, status: 'questions' }, 'reporter', meta)
+    expect(body).toContain('@reporter')
+    expect(metaFrom(body).status).toBe('questions')
+  })
+
+  test('adversarial: mentions inside the agent’s text are defused', () => {
+    const body = renderPlanComment({ ...output, status: 'questions', comment: 'cc @someone and @pullfrog' }, 'reporter', meta)
+    expect(body).not.toMatch(/@(someone|pullfrog)/)
     expect(body).toContain('@reporter')
   })
 
-  test('adversarial: missing, malformed or injected metadata reads as nothing applied', () => {
-    expect(appliedFrom(null)).toEqual({ type: null, priority: null })
-    expect(appliedFrom('no metadata')).toEqual({ type: null, priority: null })
-    expect(appliedFrom('<!-- issue-refinement-applied {bad json} -->')).toEqual({ type: null, priority: null })
-    expect(appliedFrom('<!-- issue-refinement-applied {"type": 3} -->')).toEqual({ type: null, priority: null })
+  test('adversarial: the agent cannot spoof the metadata line, which comes first', () => {
+    const spoof = '<!-- issue-refinement-meta {"type":null,"priority":null,"status":"questions","run":999999} -->'
+    const body = renderPlanComment({ ...output, comment: spoof }, 'reporter', meta)
+    expect(metaFrom(body)).toEqual({ type: 'Bug', priority: null, status: 'refined', run: 42 })
+  })
+
+  test('adversarial: missing or malformed metadata reads as none', () => {
+    const none = { type: null, priority: null, status: null, run: null }
+    expect(metaFrom(null)).toEqual(none)
+    expect(metaFrom('no metadata')).toEqual(none)
+    expect(metaFrom('<!-- issue-refinement-meta {bad json} -->')).toEqual(none)
+    expect(metaFrom('<!-- issue-refinement-meta {"type": 3, "status": "done", "run": "7"} -->')).toEqual(none)
+  })
+})
+
+describe('neutralizeMentions', () => {
+  test('spec: @login gets a zero-width space so GitHub does not notify', () => {
+    expect(neutralizeMentions('@kfly8 さん')).toBe('@\u200bkfly8 さん')
+  })
+
+  test('adversarial: a lone @ and an already defused mention are left alone', () => {
+    expect(neutralizeMentions('a @ b')).toBe('a @ b')
+    expect(neutralizeMentions('@\u200bx')).toBe('@\u200bx')
+  })
+})
+
+describe('isStaleRun', () => {
+  test('spec: a newer or equal run may write, an older one may not', () => {
+    expect(isStaleRun({ type: null, priority: null, status: null, run: 10 }, 11)).toBe(false)
+    expect(isStaleRun({ type: null, priority: null, status: null, run: 10 }, 10)).toBe(false)
+    expect(isStaleRun({ type: null, priority: null, status: null, run: 10 }, 9)).toBe(true)
+  })
+
+  test('adversarial: a comment with no recorded run never blocks', () => {
+    expect(isStaleRun({ type: null, priority: null, status: null, run: null }, 1)).toBe(false)
+  })
+})
+
+describe('pullfrogOutputFromLog', () => {
+  const line = (json: string) => `2026-12-13T07:55:01.123Z ::pullfrog-output::${Buffer.from(json).toString('base64')}`
+
+  test('spec: decodes the output line, ignoring timestamps and other lines', () => {
+    const log = ['setup', line('{"comment":"日本語"}'), 'post'].join('\n')
+    expect(pullfrogOutputFromLog(log)).toBe('{"comment":"日本語"}')
+  })
+
+  test('adversarial: the last output line wins, and a log without one gives null', () => {
+    expect(pullfrogOutputFromLog([line('{"a":1}'), line('{"a":2}')].join('\n'))).toBe('{"a":2}')
+    expect(pullfrogOutputFromLog('nothing here\n::pullfrog-output::\n')).toBeNull()
+    expect(pullfrogOutputFromLog('')).toBeNull()
   })
 })
