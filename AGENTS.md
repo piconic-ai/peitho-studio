@@ -20,8 +20,9 @@ layer ownership, tests, and acceptance criteria. Keep automated checks and
 items requiring human judgment separate. For an unrefined idea, record only
 what is known and identify the open questions. Each issue needs a Type and
 Priority. An AI workflow refines new and edited issues automatically into a
-plan comment (never editing the reporter's body) and asks questions when a
-decision is the humans'; CI fails PRs linked to unrefined issues. See
+plan comment (never editing the reporter's body) and asks maintainers, not
+the reporter, when a decision is theirs; CI fails PRs linked to unrefined
+issues. See
 `docs/issue-refinement.md`.
 
 When implementing an issue, read its full body and comments, follow its

@@ -3,8 +3,9 @@
 An issue is ready to implement once it is refined. Refining is automatic:
 when an issue is opened or its body edited, an AI agent (Pullfrog) writes a
 plan, or asks the questions that block one, in a single bot comment, and
-sets Type and Priority. People only answer questions; nobody adopts or
-reviews the plan, and nobody rewrites the reporter's issue body. The
+sets Type and Priority. Questions go to maintainers, never to the reporter;
+nobody adopts or reviews the plan, and nobody rewrites the reporter's issue
+body. The
 planning rules themselves come from `AGENTS.md`; this page describes how
 they are produced and checked.
 
@@ -57,16 +58,16 @@ An issue is in one of three states:
 
 `.github/workflows/issue-refine.yml` refines:
 
-- **When**: an issue is opened, reopened or has its body edited; the issue
-  author or someone with write access replies while the plan comment holds
-  questions; someone with write access
+- **When**: an issue is opened, reopened or has its body edited; someone
+  with write access replies while the plan comment holds questions, or
   comments `/refine`; or a manual run names an issue
   (`gh workflow run issue-refine.yml -f issue=N`). Anyone's issue qualifies.
   A newer event cancels a run still in progress for the same issue.
 - **What**: the agent follows `.github/pullfrog/refine-issue.md`. It prefers a
-  plan, stating its assumptions; it asks questions only when a plan would
-  rest on a guess a person must make (a design choice, an ambiguous intent,
-  reproduction facts the code cannot reveal), and mentions the issue author.
+  plan, filling gaps in the report with stated assumptions; it asks
+  questions only for a choice the maintainers must make (product direction,
+  a design decision with real trade-offs). Questions mention nobody and are
+  answered by a maintainer's reply; the reporter's replies do not count.
 - **Applying**: the post job keeps one plan comment per issue, starting with
   `<!-- issue-refinement-plan -->`, and updates it on later runs (a run older
   than the one that wrote the comment leaves it alone). A hidden line in it
