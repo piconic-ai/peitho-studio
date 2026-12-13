@@ -1310,13 +1310,21 @@ pub fn preview_layouts(window: WebviewWindow, session: State<PeithoSession>) -> 
     };
     // Old immutable image positions exist for Undo, not as extra templates
     // to render in the library after every drag.
-    let parsed = std::fs::read_to_string(&deck_path).ok()
-        .and_then(|source| pipeline::parse_source(&deck_path, &source).ok());
+    let source = std::fs::read_to_string(&deck_path).ok();
+    let parsed = source.as_deref().and_then(|source| pipeline::parse_source(&deck_path, source).ok());
     let used = parsed.as_ref().map(|parsed| parsed.deck.parsed_slides().iter().filter_map(|slide| slide.layout_request.as_ref().map(|request| request.name.as_str().to_string())).collect::<std::collections::HashSet<_>>())
         .unwrap_or_default();
     let resolved = match parsed {
         Some(parsed) => parsed.assets,
-        None => crate::engine::assets::resolve(&deck_dir, &peitho_core::parse_frontmatter("").map_err(|err| err.to_string())?)?,
+        // The body failed to parse: still honor the front matter, and surface its asset errors.
+        None => {
+            let frontmatter = source.as_deref().and_then(|source| peitho_core::parse_frontmatter(source).ok());
+            let frontmatter = match frontmatter {
+                Some(frontmatter) => frontmatter,
+                None => peitho_core::parse_frontmatter("").map_err(|err| err.to_string())?,
+            };
+            crate::engine::assets::resolve(&deck_dir, &frontmatter)?
+        }
     };
     let mut previews = Vec::new();
     let mut css = String::new();
