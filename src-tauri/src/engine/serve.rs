@@ -57,14 +57,23 @@ impl ServedState {
     }
 
     fn local_font(&self, name: &str) -> Result<(Vec<u8>, &'static str), u16> {
-        if name.contains("..") {
+        if name.contains("..") || !is_font_file_name(name) {
             return Err(404);
         }
         let source = self.fonts_source.as_ref().ok_or(404u16)?;
         let path = if source.is_dir() {
             // `join` would replace the directory with an absolute name.
             if std::path::Path::new(name).is_absolute() { return Err(404); }
-            source.join(name)
+            if self.is_inside_deck(source) {
+                source.join(name)
+            } else {
+                // A `fonts:` folder outside the deck serves only what really
+                // lies inside it, symlinks resolved.
+                let root = source.canonicalize().map_err(|_| 404u16)?;
+                let path = root.join(name).canonicalize().map_err(|_| 404u16)?;
+                if !path.starts_with(&root) { return Err(404); }
+                path
+            }
         } else if source.file_name() == Some(std::ffi::OsStr::new(name)) {
             source.clone()
         } else {
@@ -72,6 +81,13 @@ impl ServedState {
         };
         let bytes = std::fs::read(path).map_err(|_| 404u16)?;
         Ok((bytes, font_content_type(name)))
+    }
+
+    fn is_inside_deck(&self, path: &std::path::Path) -> bool {
+        match (path.canonicalize(), self.deck_dir.canonicalize()) {
+            (Ok(path), Ok(deck)) => path.starts_with(deck),
+            _ => false,
+        }
     }
 
     fn deck_asset(&self, path: &str, name: &str) -> Result<(Vec<u8>, &'static str), u16> {
@@ -237,6 +253,12 @@ fn respond(state: &Mutex<ServedState>, url: &str) -> Result<(Vec<u8>, &'static s
     }
 
     Err(404)
+}
+
+/// Whether `name` is a font file by extension: the font route serves nothing else.
+fn is_font_file_name(name: &str) -> bool {
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase());
+    matches!(extension.as_deref(), Some("woff2" | "woff" | "ttf" | "otf" | "ttc" | "eot"))
 }
 
 fn font_content_type(name: &str) -> &'static str {
@@ -433,13 +455,51 @@ mod tests {
     fn respond_spec_a_fonts_directory_follows_symlinks_as_it_did_before_explicit_fonts() {
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("linked.woff2"), b"linked").unwrap();
-        let fonts = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(outside.path().join("linked.woff2"), fonts.path().join("linked.woff2")).unwrap();
-        let state = state_for(PathBuf::new(), HashMap::new());
-        state.lock().unwrap().fonts_source = Some(fonts.path().to_path_buf());
+        let deck = tempfile::tempdir().unwrap();
+        let fonts = deck.path().join("fonts");
+        std::fs::create_dir(&fonts).unwrap();
+        std::os::unix::fs::symlink(outside.path().join("linked.woff2"), fonts.join("linked.woff2")).unwrap();
+        let state = state_for(deck.path().to_path_buf(), HashMap::new());
+        state.lock().unwrap().fonts_source = Some(fonts);
         assert_eq!(respond(&state, "/fonts/linked.woff2"), Ok((b"linked".to_vec(), "font/woff2")));
         assert_eq!(respond(&state, "/fonts/..%2Flinked.woff2"), Err(404));
         assert_eq!(respond(&state, "//fonts//etc/passwd"), Err(404));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn respond_adversarial_a_fonts_folder_outside_the_deck_serves_only_font_files_inside_itself() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.txt"), b"secret").unwrap();
+        std::fs::write(outside.path().join("secret.woff2"), b"secret font").unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        std::fs::write(shared.path().join("theme.woff2"), b"theme").unwrap();
+        std::fs::write(shared.path().join("notes.txt"), b"not a font").unwrap();
+        std::fs::write(shared.path().join("UPPER.WOFF2"), b"upper").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("secret.woff2"), shared.path().join("escape.woff2")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), shared.path().join("dir")).unwrap();
+        let deck = tempfile::tempdir().unwrap();
+        let state = state_for(deck.path().to_path_buf(), HashMap::new());
+        state.lock().unwrap().fonts_source = Some(shared.path().to_path_buf());
+        assert_eq!(respond(&state, "/fonts/theme.woff2"), Ok((b"theme".to_vec(), "font/woff2")));
+        assert_eq!(respond(&state, "/fonts/UPPER.WOFF2"), Ok((b"upper".to_vec(), "application/octet-stream")));
+        assert_eq!(respond(&state, "/fonts/notes.txt"), Err(404));
+        assert_eq!(respond(&state, "/fonts/escape.woff2"), Err(404));
+        assert_eq!(respond(&state, "/fonts/dir/secret.woff2"), Err(404));
+        assert_eq!(respond(&state, "/fonts/dir/secret.txt"), Err(404));
+    }
+
+    #[test]
+    fn respond_adversarial_the_font_route_refuses_a_file_that_is_not_a_font() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("id_rsa"), b"key").unwrap();
+        std::fs::write(dir.path().join("fonts.json"), b"{}").unwrap();
+        let state = state_for(PathBuf::new(), HashMap::new());
+        state.lock().unwrap().fonts_source = Some(dir.path().join("id_rsa"));
+        assert_eq!(respond(&state, "/fonts/id_rsa"), Err(404));
+        state.lock().unwrap().fonts_source = Some(dir.path().to_path_buf());
+        assert_eq!(respond(&state, "/fonts/fonts.json"), Err(404));
+        assert_eq!(respond(&state, "/fonts/"), Err(404));
     }
 
     #[test]
