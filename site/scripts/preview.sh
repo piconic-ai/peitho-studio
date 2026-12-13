@@ -9,4 +9,5 @@ if [ "${WORKERS_CI:-}" = "1" ]; then
 fi
 
 bun run build
-exec bunx --no-install wrangler dev "$@"
+# cf-wrangler is the Wrangler entry point that reads cloudflare.config.ts.
+exec bunx --no-install cf-wrangler dev "$@"

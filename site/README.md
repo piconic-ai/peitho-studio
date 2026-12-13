@@ -24,11 +24,11 @@ from the app (its own `package.json` and lockfile), living in `site/`.
 - Deployed as [Cloudflare Workers static
   assets](https://developers.cloudflare.com/workers/static-assets/) at
   [peitho-studio.piconic.ai](https://peitho-studio.piconic.ai/): no Worker
-  script runs, `wrangler.jsonc` points `assets.directory` at `dist/` and
-  names the host. `public/_headers` sets a strict Content-Security-Policy (scripts,
+  script runs. `cf deploy ./dist` uploads `dist/` as an assets-only Worker
+  whose settings, including the host, come from `cloudflare.config.ts`. `public/_headers` sets a strict Content-Security-Policy (scripts,
   styles and images from the site itself, `fetch` only to `api.github.com`)
   and long-lived caching for Vite's hashed `/assets/*`; `public/404.html` is
-  served for unknown paths (`not_found_handling: "404-page"`).
+  served for unknown paths (`notFoundHandling: "404-page"`).
 
 ## Hero demo
 
@@ -77,10 +77,10 @@ bun site/scripts/build-brand-assets.ts   # from the repository root
 
 ## Hostname
 
-The site lives at <https://peitho-studio.piconic.ai/>. `wrangler.jsonc`
-declares it as a `custom_domain` route, so `wrangler deploy` creates the DNS
-record and certificate on the `piconic.ai` zone itself. `workers_dev` is off,
-while `preview_urls` is on so uploaded versions can have preview URLs.
+The site lives at <https://peitho-studio.piconic.ai/>. `cloudflare.config.ts`
+declares it in `domains`, so a production deploy creates the DNS record and
+certificate on the `piconic.ai` zone itself. `workersDev` is off, while
+`previewUrls` is on so uploaded versions can have preview URLs.
 `index.html` spells the host out in `<link rel="canonical">`, `og:url` and
 `og:image` (most link previewers ignore a relative `og:image`), so changing the hostname means
 updating both files.
@@ -94,8 +94,8 @@ bun run dev        # vite dev server
 bun run test       # bun test (domain rules)
 bun run typecheck  # tsc --noEmit
 bun run build      # dist/
-bun run preview    # build, then serve dist/ through wrangler exactly as production would
-bun run deploy     # build, then wrangler deploy (needs a Cloudflare login)
+bun run preview    # build, then serve dist/ through Wrangler exactly as production would
+bun run deploy     # build, then cf deploy ./dist (needs a Cloudflare login)
 bun run deploy:preview # build, then upload a version without deploying to production
 ```
 
@@ -123,14 +123,18 @@ Set the include paths in both **Production** and **Previews Base**. Existing
 preview branches can retain their own settings. Cloudflare documents
 [path matching and its exceptions](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/).
 
-`deploy:preview` unsets `WRANGLER_CI_MATCH_TAG` to work around
-[Workers Builds issue #15682](https://github.com/cloudflare/workers-sdk/issues/15682).
-The command pins the account ID and Worker name because it bypasses the CI
-identity check. Production keeps the normal check.
+`deploy:preview` unsets `WRANGLER_CI_MATCH_TAG` and
+`CLOUDFLARE_CI_MATCH_WORKER_TAG` to work around
+[a Workers Builds issue](https://github.com/cloudflare/developer-platform/issues/100)
+where non-production builds pass a tag that matches no Worker. cf runs the
+same identity check as Wrangler did. With the check bypassed, the account ID
+and Worker name come from `cloudflare.config.ts`. Production keeps the normal
+check.
 
 Some existing preview branches still invoke `bun run preview`. In
 `WORKERS_CI=1`, `scripts/preview.sh` forwards that command to `deploy:preview`;
-locally it builds and starts `wrangler dev`.
+locally it builds and starts `cf-wrangler dev`, the Wrangler entry point that
+reads `cloudflare.config.ts` (`wrangler.config.ts` points it at `dist/`).
 
 ## Release assets
 
