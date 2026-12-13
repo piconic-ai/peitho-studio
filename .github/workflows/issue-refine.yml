@@ -7,7 +7,7 @@
 #
 # When it runs (scripts/refineIssue.ts decideTrigger): an issue is opened,
 # reopened or has its body edited; the issue author or a writer replies while
-# the issue awaits answers (`needs-refinement`); a writer comments `/refine`;
+# the plan comment holds questions; a writer comments `/refine`;
 # or a manual run names an issue. Anyone's issue qualifies: this is a public
 # repository, so anyone can spend the Codex quota; narrow decideTrigger if
 # that gets abused.
@@ -15,19 +15,20 @@
 # Untrusted issue text reaches the agent, so:
 # - The draft job's GITHUB_TOKEN can only read, and it is handed to Pullfrog
 #   as GH_TOKEN: given one, the action uses it for git and its GitHub MCP tools
-#   instead of minting its own write-capable installation token. GitHub
-#   rejects any write the agent attempts.
-# - The agent only returns structured output. check-draft validates it
-#   against the schema (Type/Priority must be known values) and refuses a
-#   draft containing this job's token or a credential-shaped string.
-# - Only the post job can write, and only what the vetted draft says.
-#
-# The draft travels as an artifact, not a job output: Actions drops a job
-# output that contains any masked value, and Pullfrog masks each line of its
-# multi-line CODEX_AUTH_JSON, bare `{` and `}` included, so every JSON result
-# would be dropped. The post job deletes the artifact once it is applied (kept
-# for a rerun if posting fails; it expires after a day).
-#
+#   instead of minting its own write-capable installation token.
+# - Nothing of ours runs after the agent in the draft job. Pullfrog's shell
+#   sandbox hides .git, the workflow-command files and its credentials, but the
+#   workspace, home and tool caches stay writable, so a later step there could
+#   run code the agent planted while the job's OIDC token is available.
+# - The post job, on a fresh runner with a clean checkout, reads the agent's
+#   structured output from the draft job's log (Pullfrog prints it as a
+#   base64 `::pullfrog-output::` line), validates it against the schema
+#   (Type/Priority must be known values), refuses it if it contains this
+#   job's token or a credential-shaped string, defuses @mentions, and only
+#   then writes. A job output cannot carry it: Actions drops job outputs that
+#   contain a masked value, and Pullfrog masks each line of its multi-line
+#   CODEX_AUTH_JSON, bare `{` and `}` included.
+
 # Model access and cost follow pullfrog.yml (ChatGPT/Codex subscription,
 # injected by Pullfrog). Every `uses:` is pinned to a commit SHA; the trailing
 # comment records the tag it was at when pinned.
@@ -83,16 +84,13 @@ jobs:
       id-token: write
       contents: read
       issues: read
-    outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    # Keep the agent the last step of this job: see the header.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Refine
-        id: agent
         uses: pullfrog/pullfrog@22442cbbe9039fe186e20f1fdf9206bb4a07e7cd # v0.1.69
         env:
           # Read-only: see the header. Without it, the action mints a token with write access.
@@ -107,30 +105,13 @@ jobs:
             {"type":"object","required":["status","comment","type","priority"],"additionalProperties":false,
             "properties":{"status":{"enum":["refined","questions"]},"comment":{"type":"string","minLength":1},
             "type":{"enum":["Bug","Feature","Task"]},"priority":{"enum":["Urgent","High","Medium","Low"]}}}
-      - name: Vet the draft
-        run: |
-          mkdir -p "$RUNNER_TEMP/refine"
-          printf '%s' "$RESULT" > "$RUNNER_TEMP/refine/raw.json"
-          bun scripts/refine-issue.ts check-draft "$RUNNER_TEMP/refine/raw.json" "$RUNNER_TEMP/refine/draft.json"
-          rm "$RUNNER_TEMP/refine/raw.json"
-        env:
-          RESULT: ${{ steps.agent.outputs.result }}
-          JOB_TOKEN: ${{ github.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-      - id: upload
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: refine-draft-${{ needs.decide.outputs.issue }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/refine/draft.json
-          if-no-files-found: error
-          retention-days: 1
 
   post:
     needs: [decide, draft]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: write
+      actions: read
       contents: read
       issues: write
     steps:
@@ -138,21 +119,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.draft.outputs.artifact-id }}
-          path: ${{ runner.temp }}/refine
-      - name: Apply the draft
-        run: bun scripts/refine-issue.ts post "$(find "$RUNNER_TEMP/refine" -name draft.json)" "$ISSUE_NUMBER"
+      - name: Vet and apply the draft
+        run: bun scripts/refine-issue.ts post "$ISSUE_NUMBER"
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ needs.decide.outputs.issue }}
           # The organization's Priority issue field; GITHUB_TOKEN cannot list org fields.
           PRIORITY_FIELD_ID: "38064262"
-      # Only after a successful post: a rerun of a failed post job reuses the
-      # draft job's artifact ID and needs the artifact to still exist.
-      - name: Delete the draft artifact
-        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARTIFACT_ID: ${{ needs.draft.outputs.artifact-id }}
