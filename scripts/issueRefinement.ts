@@ -99,17 +99,30 @@ export interface Section {
   content: string
 }
 
+/** Whether an HTML comment is still open after `line`, given whether one was open before it. */
+export function commentOpenAfter(open: boolean, line: string): boolean {
+  const text = line.replace(INLINE_CODE, '')
+  const start = open ? 0 : text.indexOf('<!--')
+  if (start < 0) return false
+  const close = text.indexOf('-->', open ? 0 : start + 4)
+  return close < 0 ? true : commentOpenAfter(false, text.slice(close + 3))
+}
+
 interface ScanState {
   fence: Fence | null
   details: number
+  comment: boolean
 }
 
-/** The heading `line` starts, if it counts as one: outside code fences and `<details>` blocks. */
+/** The heading `line` starts, if it counts as one: outside code fences, HTML comments and `<details>` blocks. */
 function scanLine(state: ScanState, line: string): RegExpExecArray | null {
   if (state.fence) {
     state.fence = nextFence(state.fence, line)
     return null
   }
+  const inComment = state.comment
+  state.comment = commentOpenAfter(inComment, line)
+  if (inComment) return null
   state.fence = nextFence(null, line)
   if (state.fence) return null
   const heading = state.details === 0 ? HEADING.exec(line) : null
@@ -120,13 +133,14 @@ function scanLine(state: ScanState, line: string): RegExpExecArray | null {
 /**
  * Splits Markdown into sections in document order. A section's content runs
  * to the next heading of the same or a higher level, so it includes its
- * subsections. Headings inside code fences or `<details>` blocks (such as
- * the original todo/ file a migrated issue quotes) are content, not headings.
+ * subsections. Headings inside code fences, HTML comments or `<details>`
+ * blocks (such as the original todo/ file a migrated issue quotes) are
+ * content, not headings.
  */
 export function parseSections(body: string): Section[] {
   const sections: Section[] = []
   const open: Section[] = []
-  const state: ScanState = { fence: null, details: 0 }
+  const state: ScanState = { fence: null, details: 0, comment: false }
   for (const line of body.split(/\r?\n/)) {
     const heading = scanLine(state, line)
     if (heading) {
@@ -239,15 +253,28 @@ const KEYWORD = String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|part
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+/** Markdown prose only: drops HTML comments, fenced code blocks and inline code. */
+export function proseOnly(markdown: string): string {
+  const lines: string[] = []
+  let fence: Fence | null = null
+  for (const line of markdown.replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/)) {
+    const wasFenced = fence !== null
+    fence = nextFence(fence, line)
+    if (!wasFenced && fence === null) lines.push(line.replace(INLINE_CODE, ''))
+  }
+  return lines.join('\n')
+}
+
 /**
  * Issue numbers of `repo` (owner/name) that a PR body links with a closing
- * keyword or `Refs`, written as `#N` or as the issue's URL.
+ * keyword or `Refs`, written as `#N` or as the issue's URL. Examples inside
+ * code or HTML comments are not links.
  */
 export function linkedIssueNumbers(prBody: string | null, repo: string): number[] {
   const url = `https://github\\.com/${escapeRegExp(repo)}/issues/`
   const link = new RegExp(`${KEYWORD}(?:#|${url})(\\d+)\\b`, 'gi')
   const numbers = new Set<number>()
-  for (const match of (prBody ?? '').matchAll(link)) {
+  for (const match of proseOnly(prBody ?? '').matchAll(link)) {
     const number = Number(match[1])
     if (Number.isSafeInteger(number) && number > 0) numbers.add(number)
   }

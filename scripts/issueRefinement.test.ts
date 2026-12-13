@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  commentOpenAfter,
   evaluateIssue,
   hasContent,
   linkedIssueNumbers,
@@ -101,6 +102,17 @@ describe('parseSections', () => {
     expect(titles('## A\n`<details>` を使う\n## B\n<details>\n## C\n</details>\n')).toEqual(['A', 'B'])
   })
 
+  test('adversarial: headings inside a multi-line HTML comment are not sections', () => {
+    expect(titles('<!--\n## 目的\nhidden\n-->\n## Shown\n')).toEqual(['Shown'])
+    expect(titles('<!-- one line --> text\n## Shown\n')).toEqual(['Shown'])
+    expect(titles('<!-- a --> <!--\n## Hidden\n--> tail\n## Shown\n')).toEqual(['Shown'])
+    expect(titles('`<!--` in code\n## Shown\n')).toEqual(['Shown'])
+  })
+
+  test('adversarial: a plan hidden in an HTML comment is not refined', () => {
+    expect(matchForm(`<!--\n${refinedBody}-->\n`)).toBeNull()
+  })
+
   test('adversarial: <details> inside a code fence does not hide later headings', () => {
     expect(titles('```html\n<details>\n```\n## Shown\n')).toEqual(['Shown'])
   })
@@ -108,6 +120,22 @@ describe('parseSections', () => {
   test('adversarial: empty body and text without headings yield nothing', () => {
     expect(parseSections('')).toEqual([])
     expect(parseSections('just words\n#hashtag\n')).toEqual([])
+  })
+})
+
+describe('commentOpenAfter', () => {
+  test('spec: tracks HTML comments across lines', () => {
+    expect(commentOpenAfter(false, 'text <!-- start')).toBe(true)
+    expect(commentOpenAfter(true, 'still inside')).toBe(true)
+    expect(commentOpenAfter(true, 'end --> text')).toBe(false)
+  })
+
+  test('adversarial: closed, reopened and code-quoted comments', () => {
+    expect(commentOpenAfter(false, '<!-- a -->')).toBe(false)
+    expect(commentOpenAfter(false, '<!-- a --> <!-- b')).toBe(true)
+    expect(commentOpenAfter(true, 'a --> <!-- b --> c')).toBe(false)
+    expect(commentOpenAfter(false, '`<!--`')).toBe(false)
+    expect(commentOpenAfter(false, '')).toBe(false)
   })
 })
 
@@ -244,6 +272,26 @@ describe('linkedIssueNumbers', () => {
       'Closes#14',
     ].join('\n')
     expect(linkedIssueNumbers(body, repo)).toEqual([])
+  })
+
+  test('adversarial: references inside code or HTML comments are examples, not links', () => {
+    const body = [
+      'Write `Closes #1` in the PR body.',
+      '```',
+      'Fixes #2',
+      '```',
+      '~~~~md',
+      '```',
+      'Refs #3',
+      '```',
+      '~~~~',
+      '<!-- Closes #4 -->',
+      '<!--',
+      'Resolves #5',
+      '-->',
+      'Refs #6',
+    ].join('\n')
+    expect(linkedIssueNumbers(body, repo)).toEqual([6])
   })
 
   test('adversarial: regex characters in the repository name are literal', () => {
