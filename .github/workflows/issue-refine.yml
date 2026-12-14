@@ -1,13 +1,13 @@
 # Refines issues automatically (docs/issue-refinement.md). Pullfrog reads the
 # issue, its comments and the code, then either writes a refined plan or, when
-# a decision is genuinely the humans', asks questions. The result goes into
+# a decision is genuinely the maintainers', asks them questions. The result goes into
 # one bot comment per issue (the plan comment); the issue body is never
 # edited. The AI also picks Type and Priority, which the post job applies
 # unless a person set the field.
 #
 # When it runs (scripts/refineIssue.ts decideTrigger): an issue is opened,
-# reopened or has its body edited; the issue author or a writer replies while
-# the plan comment holds questions; a writer comments `/refine`;
+# reopened or has its body edited; a writer replies while the plan comment
+# holds questions; a writer comments `/refine`;
 # or a manual run names an issue. Anyone's issue qualifies: this is a public
 # repository, so anyone can spend the Codex quota; narrow decideTrigger if
 # that gets abused.
@@ -60,6 +60,7 @@ jobs:
     outputs:
       run: ${{ steps.decide.outputs.run }}
       issue: ${{ steps.decide.outputs.issue }}
+      maintainers: ${{ steps.decide.outputs.maintainers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -98,6 +99,7 @@ jobs:
         with:
           prompt: |
             Follow .github/pullfrog/refine-issue.md for issue #${{ needs.decide.outputs.issue }} of ${{ github.repository }}.
+            Maintainers who have commented on it (write access, checked by the workflow): ${{ needs.decide.outputs.maintainers || 'none' }}.
           model: openai/gpt-6.1-sol
           push: disabled
           timeout: 20m
