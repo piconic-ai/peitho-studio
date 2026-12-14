@@ -1301,25 +1301,36 @@ pub struct LayoutPreviewsPayload {
 /// the real deck's on-screen rendering until the next real edit. The CSS
 /// returned here is only ever adopted directly by the picker's own
 /// preview canvases, never served.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_layouts(window: WebviewWindow, session: State<PeithoSession>) -> Result<LayoutPreviewsPayload, String> {
     let (deck_path, deck_dir) = {
         let guard = session.0.lock().map_err(|_| "session lock poisoned".to_string())?;
         let state = guard.get(window.label()).ok_or_else(|| "no deck is open".to_string())?;
         (state.deck_path.clone(), state.deck_dir.clone())
     };
-    let resolved = crate::engine::assets::resolve(&deck_dir)?;
     // Old immutable image positions exist for Undo, not as extra templates
     // to render in the library after every drag.
-    let used = std::fs::read_to_string(&deck_path).ok()
-        .and_then(|source| pipeline::parse_source(&deck_path, &source).ok())
-        .map(|parsed| parsed.deck.parsed_slides().iter().filter_map(|slide| slide.layout_request.as_ref().map(|request| request.name.as_str().to_string())).collect::<std::collections::HashSet<_>>())
+    let source = std::fs::read_to_string(&deck_path).ok();
+    let parsed = source.as_deref().and_then(|source| pipeline::parse_source(&deck_path, source).ok());
+    let used = parsed.as_ref().map(|parsed| parsed.deck.parsed_slides().iter().filter_map(|slide| slide.layout_request.as_ref().map(|request| request.name.as_str().to_string())).collect::<std::collections::HashSet<_>>())
         .unwrap_or_default();
+    let resolved = match parsed {
+        Some(parsed) => parsed.assets,
+        // The body failed to parse: still honor the front matter, and surface its asset errors.
+        None => {
+            let frontmatter = source.as_deref().and_then(|source| peitho_core::parse_frontmatter(source).ok());
+            let frontmatter = match frontmatter {
+                Some(frontmatter) => frontmatter,
+                None => peitho_core::parse_frontmatter("").map_err(|err| err.to_string())?,
+            };
+            crate::engine::assets::resolve(&deck_dir, &frontmatter)?
+        }
+    };
     let mut previews = Vec::new();
     let mut css = String::new();
     for layout in resolved.layouts.iter() {
         if layout.name().starts_with("studio-canvas-") && layout.html().contains("data-studio-image-styles") && !used.contains(layout.name()) { continue }
-        let fragment = layout_preview::render_preview(&deck_path, layout)
+        let fragment = layout_preview::render_preview(&deck_path, layout, &resolved)
             .ok()
             .and_then(|output| {
                 if css.is_empty() {
@@ -2986,7 +2997,7 @@ Start writing your slides here.\n";
             css: css.to_string(),
             has_math: false,
             image_assets: HashMap::new(),
-            fonts_dir: None,
+            fonts_source: None,
             deck_dir: PathBuf::new(),
         }
     }

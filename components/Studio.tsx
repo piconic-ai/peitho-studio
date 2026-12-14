@@ -53,7 +53,7 @@ import { type EditorSession, type SelectionPlan, type SlideFields, opensSameSlid
 import { type SlideCommand, applyCommand, indexAfterCommand, needsTimeResync, selectionPlanFor, validate } from '../domain/slideCommands'
 import { type FrontmatterStep, type HistoryStep, type LayoutPinsStep, type PageNumbersStep, type SlideChange, type StepOutcome, type StructuralStep, type TextField, type TextStep, applyFrontmatterStep, applyLayoutPinsStep, applyPageNumbersStep, commandForStep, inverseFrontmatterStep, inverseLayoutPinsStep, inversePageNumbersStep, historyPinsLayout, layoutPinnedSlide, layoutPinsStepFor, inverseStep, pageNumbersStepFor, selectionForReplay, slideConfigOfText } from '../domain/editorHistory'
 import { type DeckSettingsState, frontmatterValueOf, pickChangesNothing, readDeckSettings, resolveDeckSettingPick, sameDeckSettings } from '../domain/deckSettings'
-import { PAGE_NUMBERS_KEY, pageNumbersShown, parsePageNumbersMode, readFrontmatterKey, setFrontmatterKey } from '../domain/frontmatter'
+import { assetSettingsChanged, PAGE_NUMBERS_KEY, pageNumbersShown, parsePageNumbersMode, readFrontmatterKey, setFrontmatterKey } from '../domain/frontmatter'
 import { arm, move, dropTarget, cancel } from '../domain/drag'
 import { indexOf as contextMenuIndexOf, positionOf as contextMenuPositionOf, isLayoutPickerOpen, menuItems as computeMenuItems, chooseLayout, commentClickOf, layoutFitOf } from '../domain/contextMenu'
 import { type LayoutVerdict } from '../domain/layoutFit'
@@ -2400,6 +2400,7 @@ export function Studio() {
   // up separately.
   async function refreshSource(preserveSelection: boolean, renderPayload?: RenderPayload): Promise<void> {
     const source = await deckIpc.readDeckSource()
+    const previousSource = editor.fullSource()
     // A deck read fresh from disk (a newly opened deck, an external edit)
     // may not match any position kept so far.
     forgetSlidePositions()
@@ -2410,6 +2411,7 @@ export function Studio() {
       render.markDiskRendered(source)
     }
     editor.setFullSource(source)
+    refreshPreviewsForSource(previousSource, source)
     const ranges = splitSlides(source)
     editor.setSlideRanges(ranges)
     const nextIndex = clampFocusIndex(preserveSelection ? editor.selectedIndex() : null, ranges.length)
@@ -3152,15 +3154,35 @@ export function Studio() {
     if (!await fetchLayoutPreviews()) ui.setLayoutPreviews([])
     layouts.bumpPreviewGeneration()
   }
+  // Bumped when the deck's asset settings change, so a fetch started under
+  // the old settings is dropped instead of filling the cache.
+  let layoutPreviewEpoch = 0
+  // `preview_layouts` resolves layouts and theme from the front matter,
+  // which the layout files' stamps don't cover: a cached picker would keep
+  // offering the previous folder's layouts. Called wherever the disk's
+  // source is adopted.
+  function refreshPreviewsForSource(previousSource: string, source: string): void {
+    if (!assetSettingsChanged(previousSource, source)) return
+    layoutPreviewEpoch += 1
+    if (ui.layoutPreviews() === null) return
+    ui.setLayoutPreviews(null)
+    void loadLayoutPreviews()
+  }
   // Fetches the layout previews into the cache; resolves whether it could.
+  // A response or failure that the asset settings have outdated is fetched again.
   async function fetchLayoutPreviews(): Promise<boolean> {
-    try {
-      const payload = await deckIpc.previewLayouts()
-      ui.setLayoutPreviewCss(payload.css)
-      ui.setLayoutPreviews(payload.previews)
-      return true
-    } catch {
-      return false
+    while (true) {
+      const epoch = layoutPreviewEpoch
+      try {
+        const payload = await deckIpc.previewLayouts()
+        if (epoch !== layoutPreviewEpoch) continue
+        ui.setLayoutPreviewCss(payload.css)
+        ui.setLayoutPreviews(payload.previews)
+        return true
+      } catch {
+        if (epoch !== layoutPreviewEpoch) continue
+        return false
+      }
     }
   }
 
@@ -4027,7 +4049,9 @@ export function Studio() {
       if (!discard) {
         const ranges = splitSlides(source)
         forgetSlidePositions()
+        const previousSource = editor.fullSource()
         editor.setFullSource(source)
+        refreshPreviewsForSource(previousSource, source)
         editor.setSlideRanges(ranges)
         const i = editor.selectedIndex()
         if (i !== null && i < ranges.length) {

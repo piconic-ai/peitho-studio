@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import fc from 'fast-check'
 import {
+  ASSET_KEYS,
+  assetSettingsChanged,
   PAGE_NUMBERS_KEY,
   pageNumbersShown,
   pageNumbersValueOf,
@@ -224,5 +226,34 @@ describe('pageNumbersValueOf / pageNumbersShown', () => {
       const source = setFrontmatterKey('---\ntime: 1m\n---\n# T\n', PAGE_NUMBERS_KEY, pageNumbersValueOf(choice))
       expect(parsePageNumbersMode(readFrontmatterKey(source, PAGE_NUMBERS_KEY))).toEqual({ kind: choice })
     }
+  })
+})
+
+describe('assetSettingsChanged', () => {
+  const deck = (frontmatter: string) => `---\n${frontmatter}\n---\n# Title\n`
+
+  test('Given a changed, added or removed asset key, then it reports a change', () => {
+    expect(assetSettingsChanged(deck('css: ../a'), deck('css: ../b'))).toBe(true)
+    expect(assetSettingsChanged(deck('lang: ja'), deck('lang: ja\nlayouts: shared'))).toBe(true)
+    expect(assetSettingsChanged(deck('fonts: f\nsyntaxes: s'), deck('syntaxes: s'))).toBe(true)
+    expect(ASSET_KEYS.every(key => assetSettingsChanged(deck(`${key}: a`), deck(`${key}: b`)))).toBe(true)
+  })
+
+  test('Given only other keys, body text or whitespace around a value changed, then it reports none', () => {
+    expect(assetSettingsChanged(deck('css: ../a\nlang: ja'), deck('css: ../a\nlang: en'))).toBe(false)
+    expect(assetSettingsChanged(deck('css: ../a'), deck('css:   ../a  # theme'))).toBe(false)
+    expect(assetSettingsChanged(deck('css: ../a'), `${deck('css: ../a')}\n# More\n`)).toBe(false)
+  })
+
+  test('Given no front matter, an unclosed block, or a key only in the body, then it reports none', () => {
+    expect(assetSettingsChanged('# Title', '# Title\n\nbody')).toBe(false)
+    expect(assetSettingsChanged('---\ncss: a', '---\ncss: b')).toBe(false)
+    expect(assetSettingsChanged('# T', '# T\n\ncss: ../x\n')).toBe(false)
+  })
+
+  test('Given a front matter appearing or vanishing around an asset key, then it reports a change', () => {
+    expect(assetSettingsChanged('# T', deck('css: ../a'))).toBe(true)
+    expect(assetSettingsChanged(deck('css: ../a'), '# T')).toBe(true)
+    expect(assetSettingsChanged(deck('css: ../a'), deck('css:'))).toBe(true)
   })
 })

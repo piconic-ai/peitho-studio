@@ -245,6 +245,7 @@ fn fitting(slide: &peitho_core::phase::ParsedSlide, layouts: &Layouts) -> Result
 /// write that fails partway removes what it had written. Returns the
 /// deck-relative paths written.
 pub(super) fn add_layout(deck_path: &Path, content: &str, name: &str, source: &LayoutSource, action: &str) -> Result<Vec<String>, String> {
+    super::assets::refuse_explicit_layout_write(content)?;
     let deck_dir = pipeline::deck_dir_of(deck_path);
     let layout = parse_layout(name, &source.html).map_err(|err| err.to_string())?;
     let current = pipeline::parse_source(deck_path, content)?.assets.layouts;
@@ -409,6 +410,7 @@ fn files_hold(html_path: &Path, css_path: &Path, base: &LayoutBase) -> bool {
 /// `LAYOUT_CHANGED_ON_DISK`, so an autosave can't overwrite that change
 /// unseen. Compared right before writing, after the build check.
 pub fn save_layout(deck_path: &Path, content: &str, name: &str, html: &str, css: &str, base: Option<&LayoutBase>) -> Result<(), String> {
+    super::assets::refuse_explicit_layout_write(content)?;
     let deck_dir = pipeline::deck_dir_of(deck_path);
     let (html_path, css_path) = layout_paths(deck_dir, name)?;
     if !html_path.is_file() {
@@ -545,6 +547,7 @@ pub fn check_layout_removal(deck_path: &Path, original: &str, repinned: &str, na
 /// moved off `name`) — including that the deck still builds without them,
 /// so nothing is removed for a deletion the build would refuse.
 pub fn delete_layout(deck_path: &Path, content: &str, name: &str) -> Result<(), String> {
+    super::assets::refuse_explicit_layout_write(content)?;
     let (html_path, css_path) = layout_paths(pipeline::deck_dir_of(deck_path), name)?;
     if !html_path.is_file() {
         return Err(format!("'{name}' is not a layout file of this deck"));
@@ -1578,7 +1581,7 @@ mod tests {
     fn given_a_layout_with_its_css_when_left_out_then_its_layout_and_css_file_go_and_the_rest_stay() {
         let (dir, _deck_path) = standard_deck(PINNED);
         std::fs::write(dir.path().join("css/title-body-extra.css"), ".peitho-slide {}\n").unwrap();
-        let assets = crate::engine::assets::resolve(dir.path()).unwrap();
+        let assets = crate::engine::assets::resolve(dir.path(), &peitho_core::parse_frontmatter("").unwrap()).unwrap();
         let next = without_layout(&assets.layouts, "title-body").unwrap();
 
         let without = assets_without_layout(assets, next, "title-body");
@@ -1595,7 +1598,7 @@ mod tests {
     #[test]
     fn adversarial_a_layout_without_css_or_a_deck_on_the_built_in_theme_loses_no_css_file() {
         let (dir, _deck_path) = deck_with(&[("cover", COVER), ("statement", STATEMENT)], "# A\n");
-        let assets = crate::engine::assets::resolve(dir.path()).unwrap();
+        let assets = crate::engine::assets::resolve(dir.path(), &peitho_core::parse_frontmatter("").unwrap()).unwrap();
         let before: Vec<String> = assets.css.iter().map(|file| file.name.clone()).collect();
         let next = without_layout(&assets.layouts, "cover").unwrap();
 
