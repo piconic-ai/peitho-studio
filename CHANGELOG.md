@@ -1,5 +1,15 @@
 # Changelog
 
+## [v0.1.15](https://github.com/piconic-ai/peitho-studio/compare/v0.1.14...v0.1.15) - 2026-12-14
+
+- Update bundled peitho and crit dependencies by @github-actions[bot] in https://github.com/piconic-ai/peitho-studio/pull/261
+- Prompt issue refinement from GitHub Actions by @kfly8 in https://github.com/piconic-ai/peitho-studio/pull/264
+- Hand the /refine draft to the post job as an artifact by @kfly8 in https://github.com/piconic-ai/peitho-studio/pull/267
+- Refine issues automatically into a plan comment by @kfly8 in https://github.com/piconic-ai/peitho-studio/pull/268
+- Restore the closing brace Actions masks in Pullfrog's output line by @kfly8 in https://github.com/piconic-ai/peitho-studio/pull/269
+- Ask maintainers, not reporters, when refinement needs a decision by @kfly8 in https://github.com/piconic-ai/peitho-studio/pull/271
+- Honor front-matter layouts/css/syntaxes/fonts paths (#257) by @kfly8 in https://github.com/piconic-ai/peitho-studio/pull/266
+
 ## [v0.1.14](https://github.com/piconic-ai/peitho-studio/compare/v0.1.13...v0.1.14) - 2026-12-09
 
 - test: stabilize layout watcher notification contracts by @kfly8 in https://github.com/piconic-ai/peitho-studio/pull/251
