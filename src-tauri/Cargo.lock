@@ -3666,8 +3666,8 @@ checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
 
 [[package]]
 name = "peitho-core"
-version = "1.53.3"
-source = "git+https://github.com/mizzy/peitho?tag=v1.53.3#595405db33175da8ba268bbb853ab2a43051e333"
+version = "1.54.0"
+source = "git+https://github.com/mizzy/peitho?tag=v1.54.0#36dedbb575a7a143b60ae85b4f32ffd3e2526191"
 dependencies = [
  "brotli-decompressor 6.4.2",
  "flate2",
@@ -6649,7 +6649,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
