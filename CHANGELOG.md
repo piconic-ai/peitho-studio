@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.1.16](https://github.com/piconic-ai/peitho-studio/compare/v0.1.15...v0.1.16) - 2026-12-24
+
+- ci(pullfrog): review with GPT Astra, at a high effort by @kfly8 in https://github.com/piconic-ai/peitho-studio/pull/273
+
 ## [v0.1.15](https://github.com/piconic-ai/peitho-studio/compare/v0.1.14...v0.1.15) - 2026-12-14
 
 - Update bundled peitho and crit dependencies by @github-actions[bot] in https://github.com/piconic-ai/peitho-studio/pull/261
