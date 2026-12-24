@@ -9,7 +9,9 @@
 #   - Model access uses the ChatGPT/Codex subscription authenticated with
 #     `npx pullfrog auth codex`, not a metered OpenAI API key. Pullfrog keeps the
 #     resulting credential in its encrypted store and injects it for each run.
-#   - `model` pins Terra so every Pullfrog run uses the same balanced model.
+#   - `model` is one of Pullfrog's own names, which follow the latest version of a tier.
+#     `effort` did not apply to `openai/gpt-6.1-sol`, a version Pullfrog does not list.
+#     What the Pullfrog console sets for this repository takes precedence over them.
 #   - `timeout` bounds a single run's wall clock so a stuck agent cannot burn quota.
 #   - This repo is public, so standard GitHub-hosted runner minutes are free; `timeout`
 #     still matters for the subscription's rate limits above.
@@ -49,6 +51,7 @@ jobs:
         uses: pullfrog/pullfrog@22442cbbe9039fe186e20f1fdf9206bb4a07e7cd # v0.1.69
         with:
           prompt: ${{ inputs.prompt }}
-          model: openai/gpt-6.1-sol
+          model: openai/gpt-astra
+          effort: high
           push: restricted
           timeout: 20m
