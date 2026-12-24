@@ -1,6 +1,6 @@
 [package]
 name = "peitho-studio"
-version = "0.1.15"
+version = "0.1.16"
 description = "An editor for Peitho decks"
 authors = ["kfly8"]
 license = "MIT"
